@@ -188,6 +188,8 @@ If not a dry run and budget permits, the review prompt is sent to the review pro
 
 If the response is truncated (hit max output tokens), a warning is logged. The pipeline attempts to salvage complete findings from the truncated JSON by scanning backward for valid objects.
 
+If a response that was not truncated has no ```json code fence at all (`ErrNoJSONFence` — the model answered in prose, e.g. "No findings."), the call is retried once with `WithFenceRetry`, which appends an instruction to answer only with the fenced JSON array (`[]` when there are none). The retry is tracked as review usage and is skipped when the budget is already spent. A second answer without a fence fails the run as before. Prose is never read as zero findings, since it may describe real ones. A fence whose JSON does not parse is not retried.
+
 ### 7. Process findings
 
 `processFindings()` parses and validates the LLM's output:

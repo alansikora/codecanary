@@ -406,3 +406,15 @@ func writeOutputFormat(b *strings.Builder, prNumber, startIndex int, incremental
 	b.WriteString("\nExample:\n```json\n[\n  {\n    \"id\": \"rule-id\",\n    \"file\": \"src/main.go\",\n    \"line\": 42,\n    \"severity\": \"warning\",\n    \"title\": \"Short title\",\n    \"description\": \"The value is used after the error check, so a non-nil error silently proceeds with stale data.\",\n    \"suggestion\": \"Return early on error.\\n\\n```go\\nif err != nil {\\n    return err\\n}\\n```\",\n")
 	fmt.Fprintf(b, "    \"fix_ref\": \"%s-%d\",\n    \"actionable\": true\n  }\n]\n```\n", fixRefPrefix, first)
 }
+
+// fenceRetryInstruction is appended to the review prompt when the model's
+// answer had no ```json code fence, for the one retry Run makes.
+const fenceRetryInstruction = "\n\n---\n\n**Your previous answer to this review had no ```json code fence, so it could not be read.** " +
+	"Answer again with your findings as a JSON array inside a single ```json code fence, in the format described above. " +
+	"If there are no findings, the fence holds an empty array: `[]`. Do not answer in prose alone.\n"
+
+// WithFenceRetry returns the review prompt with the instruction for the
+// retry after an answer that had no ```json code fence.
+func WithFenceRetry(prompt string) string {
+	return prompt + fenceRetryInstruction
+}

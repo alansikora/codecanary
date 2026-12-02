@@ -2,6 +2,7 @@ package review
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -62,6 +63,11 @@ type ReviewResult struct {
 	RoundLimit int `json:"round_limit,omitempty"`
 }
 
+// ErrNoJSONFence is the error ParseFindings wraps when the output has no
+// ```json code fence at all — the model answered in prose — as opposed to a
+// fence whose JSON does not parse.
+var ErrNoJSONFence = errors.New("no ```json code fence found in output")
+
 // jsonFenceRe matches a ```json ... ``` code fence.
 var jsonFenceRe = regexp.MustCompile("(?s)```json\\s*\n(.*?)\n```")
 
@@ -99,7 +105,7 @@ func ParseFindings(output string) ([]Finding, error) {
 	}
 
 	if len(allMatches) == 0 && lastErr == nil {
-		return nil, fmt.Errorf("no ```json code fence found in output:\n%s", output)
+		return nil, fmt.Errorf("%w:\n%s", ErrNoJSONFence, output)
 	}
 	return nil, fmt.Errorf("parsing findings JSON: %w\nClaude output:\n%s", lastErr, output)
 }

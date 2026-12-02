@@ -574,19 +574,41 @@ func run(opts RunOptions, published *bool) (err error) {
 		}
 	}
 	if !opts.ReplyOnly && prompt != "" {
-		claudeOut, err := reviewProvider.Run(context.Background(), prompt, RunOpts{
-			MaxBudgetUSD: cfg.MaxBudgetUSD,
-			Timeout:      cfg.EffectiveTimeout(),
-		})
+		callReview := func(p string) (*providerResult, error) {
+			out, err := reviewProvider.Run(context.Background(), p, RunOpts{
+				MaxBudgetUSD: cfg.MaxBudgetUSD,
+				Timeout:      cfg.EffectiveTimeout(),
+			})
+			if err != nil {
+				return nil, err
+			}
+			trackUsage(tracker, out, "review")
+			if out.Truncated {
+				Stderrf(ansiYellow, "Warning: review response was truncated — findings may be incomplete\n")
+			}
+			return out, nil
+		}
+		claudeOut, err := callReview(prompt)
 		if err != nil {
 			return err
 		}
-		trackUsage(tracker, claudeOut, "review")
-		if claudeOut.Truncated {
-			Stderrf(ansiYellow, "Warning: review response was truncated — findings may be incomplete\n")
-		}
 
 		findings, err = processFindings(claudeOut.Text, pr, isIncremental)
+		// An answer with no ```json fence at all (the model said "no
+		// findings" in prose) gets one retry that asks for the fenced
+		// array. Prose is never read as zero findings: it may describe
+		// real ones. A second answer without a fence fails as before.
+		if err != nil && !claudeOut.Truncated && errors.Is(err, ErrNoJSONFence) {
+			if bErr := CheckBudget(tracker, cfg.MaxBudgetUSD); bErr != nil {
+				return fmt.Errorf("%w (not retried: %v)", err, bErr)
+			}
+			Stderrf(ansiYellow, "Review answer had no ```json code fence — asking once more for the JSON array\n")
+			claudeOut, err = callReview(WithFenceRetry(prompt))
+			if err != nil {
+				return err
+			}
+			findings, err = processFindings(claudeOut.Text, pr, isIncremental)
+		}
 		if err != nil {
 			if !claudeOut.Truncated {
 				return err
