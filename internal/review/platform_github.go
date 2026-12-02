@@ -166,6 +166,10 @@ type GithubPlatform struct {
 	ReplyOnly bool
 	// reviewOn is the config's review_on, set by LoadRules.
 	reviewOn string
+	// bodyOnly marks the re-check of body findings after a body edit
+	// (ScopeBody, set by SkipReview). Like ReplyOnly it posts no review for
+	// a head no review ran on, under any review_on.
+	bodyOnly bool
 	// deferredResolves are the threads this run settled but its token could
 	// not resolve; see resolveOrDefer.
 	deferredResolves []string
@@ -358,8 +362,13 @@ func (g *GithubPlatform) Publish(result *ReviewResult, pr *PRData, threads []Rev
 		return nil
 	}
 	// The workflow's fix job runs only when the repo enabled it and this
-	// review left findings open.
-	g.writeFixOutputs(openFindingCount(threads, fixed, result.Findings))
+	// review left findings open. A reply-only run (a reply, or a re-check of
+	// the body findings after a body edit) reviewed no code, so it never
+	// starts one: a body edit is a pull_request_target event the fix job
+	// would otherwise run on.
+	if !g.ReplyOnly {
+		g.writeFixOutputs(openFindingCount(threads, fixed, result.Findings))
+	}
 
 	// Decide edit-vs-post: if the latest CodeCanary review on the PR carries
 	// the current HEAD SHA in its marker, this is either a reply-only run or
@@ -391,6 +400,15 @@ func (g *GithubPlatform) Publish(result *ReviewResult, pr *PRData, threads []Rev
 	// posting one here would mark the head reviewed before it is.
 	if g.ReplyOnly && g.reviewOn != ReviewOnReady && result.SHA != "" && (latest == nil || latest.SHA != result.SHA) {
 		Stderrf(ansiGreen, "Head %s is not reviewed yet — leaving the result to its review\n", shortSHA(result.SHA))
+		return nil
+	}
+	// A body re-check on an unreviewed head under review_on: ready: no push
+	// review will come, and a review posted here would carry the head's
+	// baseline marker, so later reviews would skip its code. Only the head's
+	// status is refreshed from the threads.
+	if g.bodyOnly && result.SHA != "" && (latest == nil || latest.SHA != result.SHA) {
+		Stderrf(ansiGreen, "Head %s is not reviewed — posting only its status after the body re-check\n", shortSHA(result.SHA))
+		g.postReviewCommitStatus(result.SHA, summary)
 		return nil
 	}
 
@@ -583,63 +601,79 @@ func githubEvent() githubEventPayload {
 	return event
 }
 
-// metadataEventSkip decides a pull request event that changes no code —
-// a label or the PR body. It reviews only when it changes something the
-// review depends on (a tier label; the body, under intent review) and the
-// head has not been reviewed yet: a PR skipped as tier low and relabeled, or
-// one stopped for a missing intent section whose body was then fixed.
-// Otherwise the change applies from the next push. reason explains a skip;
-// "" means review.
-func metadataEventSkip(cfg *ReviewConfig, event githubEventPayload, headReviewed func() bool) (skip bool, reason string) {
+// metadataEventScope decides a pull request event that changes no code — a
+// label or the PR body. A tier label on a head not reviewed yet reviews it (a
+// PR skipped as tier low and relabeled); any other label is skipped, and a
+// tier label on a reviewed head applies from the next push.
+//
+// An edit of the body is skipped unless the body changed. On a head not
+// reviewed yet under intent review it reviews (a PR stopped for a missing
+// intent section whose body was then fixed). Otherwise it is ScopeBody: the
+// open threads that depend on the body are re-checked against it, since an
+// edit can settle them and no push will follow to do it. reason explains
+// the decision; "" means a full review.
+func metadataEventScope(cfg *ReviewConfig, event githubEventPayload, headReviewed func() bool) (scope ReviewScope, reason string) {
 	switch event.Action {
 	case "labeled", "unlabeled":
 		if event.Label == nil || !cfg.IsTierLabel(event.Label.Name) {
-			return true, "label is not a review tier"
+			return ScopeSkip, "label is not a review tier"
 		}
+		if headReviewed() {
+			return ScopeSkip, "this head was already reviewed; the change applies from the next push"
+		}
+		return ScopeFull, ""
 	case "edited":
-		if event.Changes.Body == nil || !cfg.IntentEnabled() {
-			return true, "edit does not change what the review reads"
+		if event.Changes.Body == nil {
+			return ScopeSkip, "edit does not change the PR body"
 		}
+		if cfg.IntentEnabled() && !headReviewed() {
+			return ScopeFull, ""
+		}
+		return ScopeBody, "re-checking the findings about the PR body; the rest applies from the next push"
 	default:
-		return false, ""
+		return ScopeFull, ""
 	}
-	if headReviewed() {
-		return true, "this head was already reviewed; the change applies from the next push"
-	}
-	return false, ""
 }
 
 // SkipReview skips a push to a ready PR under review_on: ready. Statuses are
 // keyed by commit, so the new HEAD would otherwise have no CodeCanary status
 // and a required check would block the PR; it gets one derived from the open
 // threads instead, without calling the model.
-func (g *GithubPlatform) SkipReview(cfg *ReviewConfig, replyOnly bool) (bool, error) {
+func (g *GithubPlatform) SkipReview(cfg *ReviewConfig, replyOnly bool) (ReviewScope, error) {
 	event := githubEvent()
 	if !replyOnly {
-		skip, reason := metadataEventSkip(cfg, event, func() bool {
+		scope, reason := metadataEventScope(cfg, event, func() bool {
 			head, err := currentHEAD()
 			return err == nil && FetchPreviousReviewSHA(g.Repo, g.PRNumber) == head
 		})
-		if skip {
+		switch scope {
+		case ScopeSkip:
 			fmt.Fprintf(os.Stderr, "Not reviewing on %q: %s\n", event.Action, reason)
-			return true, nil
+			return ScopeSkip, nil
+		case ScopeBody:
+			fmt.Fprintf(os.Stderr, "On %q: %s\n", event.Action, reason)
+			// A body re-check is a reply-only run: Publish must not post a
+			// review (and its baseline marker) for a head none has run on.
+			g.ReplyOnly = true
+			g.bodyOnly = true
+			return ScopeBody, nil
 		}
 	}
 	if !skipsPush(cfg, replyOnly, event.Action) {
-		return false, nil
+		return ScopeFull, nil
 	}
 	fmt.Fprintf(os.Stderr, "review_on: ready — a push to a ready pull request is not reviewed; move it to draft and back to ready for a new review\n")
 	sha, err := currentHEAD()
 	if err != nil {
-		return true, fmt.Errorf("skipped push: %w", err)
+		return ScopeSkip, fmt.Errorf("skipped push: %w", err)
 	}
 	threads, _, _ := g.LoadPreviousFindings()
 	state, desc := skippedPushStatus(threads)
 	if err := g.SetReviewStatus(sha, state, desc); err != nil {
-		return true, fmt.Errorf("posting %s status for a skipped push: %w", g.statusContext(), err)
+		return ScopeSkip, fmt.Errorf("posting %s status for a skipped push: %w", g.statusContext(), err)
 	}
 	Stderrf(ansiGreen, "Posted %s = %s on %s (%s)\n", g.statusContext(), state, shortSHA(sha), desc)
-	return true, nil
+	return ScopeSkip, nil
 }
 
 // AtRoundLimit counts the heads other than sha that carry a CodeCanary

@@ -27,6 +27,13 @@ type Finding struct {
 	// IntentHash is PRIntent.Hash of the intent an intent-* finding was
 	// raised against; "" for other findings. Set by Go, never the model.
 	IntentHash string `json:"intent_hash,omitempty"`
+	// Target is "body" for a finding about the PR description rather than
+	// code (see body.go); "" otherwise. The model proposes it, Go keeps it
+	// only on a pull request (prepareBodyFindings).
+	Target string `json:"target,omitempty"`
+	// BodyHash is prBodyHash of the PR description a body finding was
+	// raised against; "" for other findings. Set by Go, never the model.
+	BodyHash string `json:"body_hash,omitempty"`
 }
 
 // ReviewResult holds the complete output of a review run.
@@ -300,7 +307,10 @@ func FilterKnownDuplicates(findings []Finding, known []Finding) []Finding {
 func duplicateOf(f Finding, known []Finding) (Finding, bool) {
 	words := titleWords(f.Title)
 	for _, k := range known {
-		if k.File != f.File {
+		// Body findings are about the description, whichever file holds
+		// their thread.
+		sameSubject := k.File == f.File || (isBodyFinding(f) && isBodyFinding(k))
+		if !sameSubject {
 			continue
 		}
 		if f.Line > 0 && k.Line > 0 && abs(f.Line-k.Line) > duplicateLineWindow {

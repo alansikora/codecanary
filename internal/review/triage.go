@@ -36,6 +36,8 @@ type TriagedThread struct {
 	BotLogin       string    // login of the review bot, for filtering replies
 	PriorAckReason string    // for TriagePreviouslyAcked: the previously-recorded reason (acknowledged/rebutted/dismissed)
 	Intent         *PRIntent // for an intent-* finding under intent review: the PR's intent as it reads now (see applyIntent)
+	PRBody         *string   // for a body finding: the PR description as it reads now (see applyBody)
+	BodyEdited     bool      // for a body finding: the description changed since the finding was raised
 }
 
 // ThreadResolution is the result of a per-thread Claude evaluation.
@@ -277,9 +279,10 @@ func ClassifyThreads(threads []ReviewThread, activityDiff, contextDiff, botLogin
 		// we skip this check to avoid incorrectly resolving all threads.
 		if len(prFileSet) > 0 && !prFileSet[t.Path] {
 			result[i] = TriagedThread{
-				Thread: t,
-				Index:  i,
-				Class:  TriageFileRemovedFromPR,
+				Thread:   t,
+				Index:    i,
+				Class:    TriageFileRemovedFromPR,
+				BotLogin: botLogin,
 			}
 			continue
 		}
@@ -568,6 +571,9 @@ func hasNewHumanReply(t ReviewThread, botLogin string) bool {
 
 // BuildPerThreadPrompt dispatches to the appropriate prompt builder based on classification.
 func BuildPerThreadPrompt(t TriagedThread, cfg *ReviewConfig) string {
+	if t.PRBody != nil && t.Class != TriageSkip {
+		return buildBodyPrompt(t, cfg)
+	}
 	switch t.Class {
 	case TriageCodeChanged:
 		return buildCodeChangePrompt(t, cfg)
@@ -974,6 +980,17 @@ func LogTriage(triaged []TriagedThread) {
 
 	for _, t := range triaged {
 		label := threadLabel(t.Thread)
+		if t.PRBody != nil && t.Class != TriageSkip && t.Class != TriagePreviouslyAcked && t.Class != TriagePreviouslyFixed {
+			what := "human reply on an unchanged PR body"
+			if t.BodyEdited {
+				what = "PR body edited since the finding"
+				if t.Class == TriageCodeChangedReply {
+					what += " + human reply"
+				}
+			}
+			fmt.Fprintf(os.Stderr, "  [evaluate] %s — %s\n", label, what)
+			continue
+		}
 		switch t.Class {
 		case TriageSkip:
 			fmt.Fprintf(os.Stderr, "  [skip]     %s — no code changes, no human replies\n", label)
@@ -1042,6 +1059,17 @@ func LogResolutions(triaged []TriagedThread, resolutions []ThreadResolution) {
 			fmt.Fprintf(os.Stderr, "  [open]     %s — not resolved\n", label)
 		}
 	}
+}
+
+// needsEvaluation reports whether a thread of class c is judged by the model.
+// The other classes are settled in Go: skipped, or a verdict carried forward
+// or decided without a call (file removed, previously fixed or acked).
+func needsEvaluation(c ThreadClassification) bool {
+	switch c {
+	case TriageSkip, TriageFileRemovedFromPR, TriagePreviouslyFixed, TriagePreviouslyAcked:
+		return false
+	}
+	return true
 }
 
 // countNonSkipped returns the number of triaged threads that EvaluateThreadsParallel

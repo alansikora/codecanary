@@ -54,6 +54,7 @@ internal/
     # Supporting modules
     prompt.go            # Prompt building (review, incremental, per-thread)
     findings.go          # Finding parsing, filtering, result structures
+    body.go              # Findings about the PR description, triaged against the current body
     intent.go            # Intent review: the PR body's intent section, escaped and framed as untrusted data
     incremental.go       # IncrementalDiff since the last reviewed SHA (both platforms)
     coverage.go          # File contents fetch + ReviewCoverage (files not seen in full)

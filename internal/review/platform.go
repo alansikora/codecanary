@@ -36,12 +36,13 @@ type ReviewPlatform interface {
 	// to GITHUB_ENV. Locally this prints a usage table to stderr.
 	ReportUsage(tracker *UsageTracker)
 
-	// SkipReview reports whether this run should not review at all under the
-	// config, and settles what a skipped run still owes. On GitHub that is
-	// review_on: ready on a push to a ready PR; the new HEAD still gets a
+	// SkipReview decides how much of a review this run does under the
+	// config, and settles what a skipped run still owes. On GitHub a push to
+	// a ready PR under review_on: ready is skipped; the new HEAD still gets a
 	// commit status, derived from the open threads, so a required check
-	// doesn't block the PR. Locally it never skips.
-	SkipReview(cfg *ReviewConfig, replyOnly bool) (bool, error)
+	// doesn't block the PR. An edit of the PR body on a head already
+	// reviewed is ScopeBody. Locally it is always ScopeFull.
+	SkipReview(cfg *ReviewConfig, replyOnly bool) (ReviewScope, error)
 
 	// AtRoundLimit reports whether the tier's max_rounds is used up for the
 	// head sha: that many other heads already carry a review. When it is,
@@ -94,3 +95,16 @@ func combineFindings(stillOpen, newFindings []Finding) []Finding {
 	}
 	return mergeFindings(surviving, newFindings)
 }
+
+// ReviewScope is how much of a review a run does (ReviewPlatform.SkipReview).
+type ReviewScope int
+
+const (
+	// ScopeFull runs as asked: a review, or a reply-only re-check.
+	ScopeFull ReviewScope = iota
+	// ScopeSkip does nothing more.
+	ScopeSkip
+	// ScopeBody re-checks only the open threads that depend on the PR
+	// description (body findings, intent-* findings), on the triage model.
+	ScopeBody
+)

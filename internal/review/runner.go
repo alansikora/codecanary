@@ -23,6 +23,7 @@ type RunOptions struct {
 	Post           bool
 	DryRun         bool
 	ReplyOnly      bool           // evaluate thread replies only, skip new findings
+	BodyOnly       bool           // with ReplyOnly: re-check only threads that depend on the PR description (an edit to it)
 	ClaudePath     string         // override claude CLI binary path (overrides config claude_path)
 	FailOnSeverity string         // non-zero exit when findings at or above this severity exist
 	Version        string         // binary version (for telemetry)
@@ -202,13 +203,14 @@ func validateFindings(findings []Finding, prFiles []string, prDiff string) []Fin
 
 // processFindings parses Claude's output, validates findings against the PR
 // diff, and tags status for incremental reviews.
-func processFindings(claudeText string, prFiles []string, prDiff string, incremental bool) ([]Finding, error) {
+func processFindings(claudeText string, pr *PRData, incremental bool) ([]Finding, error) {
 	findings, err := ParseFindings(claudeText)
 	if err != nil {
 		return nil, fmt.Errorf("parsing findings: %w", err)
 	}
 
-	findings = validateFindings(findings, prFiles, prDiff)
+	prepareBodyFindings(findings, pr)
+	findings = validateFindings(findings, pr.Files, pr.ValidationDiff())
 
 	if incremental {
 		for i := range findings {
@@ -412,13 +414,20 @@ func run(opts RunOptions, published *bool) (err error) {
 	}
 
 	// 3b. Let the platform skip events that need no review (review_on:
-	// ready on a push, a label or body edit on a reviewed head).
-	skip, err := platform.SkipReview(cfg, opts.ReplyOnly)
+	// ready on a push, a label edit on a reviewed head), and narrow an edit
+	// of the PR body on a reviewed head to re-checking the threads that
+	// depend on the body: the triage model only, no review, no new finding.
+	scope, err := platform.SkipReview(cfg, opts.ReplyOnly)
 	if err != nil {
 		return err
 	}
-	if skip {
+	switch scope {
+	case ScopeSkip:
 		return nil
+	case ScopeBody:
+		opts.ReplyOnly = true
+		opts.BodyOnly = true
+		ownsStatus = false
 	}
 
 	// 3c. Round limit: once the tier's max_rounds heads have been reviewed,
@@ -577,7 +586,7 @@ func run(opts RunOptions, published *bool) (err error) {
 			Stderrf(ansiYellow, "Warning: review response was truncated — findings may be incomplete\n")
 		}
 
-		findings, err = processFindings(claudeOut.Text, pr.Files, pr.ValidationDiff(), isIncremental)
+		findings, err = processFindings(claudeOut.Text, pr, isIncremental)
 		if err != nil {
 			if !claudeOut.Truncated {
 				return err
@@ -585,6 +594,7 @@ func run(opts RunOptions, published *bool) (err error) {
 			// Truncation broke the JSON — salvage any complete findings
 			// and run them through the same validation pipeline.
 			if salvaged, sErr := ParseFindingsSalvage(claudeOut.Text); sErr == nil && len(salvaged) > 0 {
+				prepareBodyFindings(salvaged, pr)
 				findings = validateFindings(salvaged, pr.Files, pr.ValidationDiff())
 				if isIncremental {
 					for i := range findings {
@@ -779,6 +789,10 @@ func runTriage(
 	triaged := ClassifyThreads(reviewThreads, activityDiff, pr.ValidationDiff(), botLogin, pr.Files, pr.FileContents)
 	intent := ExtractIntent(pr, cfg)
 	applyIntent(triaged, intent, pr.ValidationDiff(), pr.FileContents)
+	applyBody(triaged, pr)
+	if opts.BodyOnly {
+		keepBodyThreadsOnly(triaged)
+	}
 
 	var fixed []fixedThread
 

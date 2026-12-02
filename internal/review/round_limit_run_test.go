@@ -75,6 +75,7 @@ type limitPlatform struct {
 	previousSHA string
 	incDiff     string
 	atLimit     bool
+	scope       ReviewScope // what SkipReview returns
 
 	published      *ReviewResult
 	publishThreads []ReviewThread
@@ -98,10 +99,12 @@ func (p *limitPlatform) SaveState(*ReviewResult, []Finding, bool) error { return
 func (p *limitPlatform) GetIncrementalDiff(string, *PRData) (string, error) {
 	return p.incDiff, nil
 }
-func (p *limitPlatform) ReportUsage(*UsageTracker)                    {}
-func (p *limitPlatform) SkipReview(*ReviewConfig, bool) (bool, error) { return false, nil }
-func (p *limitPlatform) AtRoundLimit(string, Tier) (bool, error)      { return p.atLimit, nil }
-func (p *limitPlatform) ReportFailure(error, bool)                    {}
+func (p *limitPlatform) ReportUsage(*UsageTracker) {}
+func (p *limitPlatform) SkipReview(*ReviewConfig, bool) (ReviewScope, error) {
+	return p.scope, nil
+}
+func (p *limitPlatform) AtRoundLimit(string, Tier) (bool, error) { return p.atLimit, nil }
+func (p *limitPlatform) ReportFailure(error, bool)               {}
 func (p *limitPlatform) LoadRules(*PRData, string) (*RuleSources, error) {
 	return &RuleSources{Config: p.cfg, Root: p.root}, nil
 }
