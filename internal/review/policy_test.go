@@ -141,7 +141,7 @@ func TestErrorStatusDescription(t *testing.T) {
 	}
 }
 
-func TestMetadataEventSkip(t *testing.T) {
+func TestMetadataEventScope(t *testing.T) {
 	cfg := tieredConfig()
 	cfg.Intent = &IntentConfig{Enabled: true}
 	label := func(n string) *struct {
@@ -156,31 +156,36 @@ func TestMetadataEventSkip(t *testing.T) {
 
 	var ev githubEventPayload
 	ev.Action = "synchronize"
-	if skip, _ := metadataEventSkip(cfg, ev, reviewed); skip {
+	if scope, _ := metadataEventScope(cfg, ev, reviewed); scope != ScopeFull {
 		t.Error("a push is never skipped here")
 	}
 	ev = githubEventPayload{Action: "labeled", Label: label("bug")}
-	if skip, _ := metadataEventSkip(cfg, ev, notReviewed); !skip {
+	if scope, _ := metadataEventScope(cfg, ev, notReviewed); scope != ScopeSkip {
 		t.Error("a non-tier label must not start a review")
 	}
 	ev.Label = label("tier:medium")
-	if skip, _ := metadataEventSkip(cfg, ev, notReviewed); skip {
+	if scope, _ := metadataEventScope(cfg, ev, notReviewed); scope != ScopeFull {
 		t.Error("tier:low → tier:medium on an unreviewed head reviews at once")
 	}
-	if skip, _ := metadataEventSkip(cfg, ev, reviewed); !skip {
+	if scope, _ := metadataEventScope(cfg, ev, reviewed); scope != ScopeSkip {
 		t.Error("a tier change on a reviewed head waits for the next push")
 	}
 	ev = githubEventPayload{Action: "edited"}
-	if skip, _ := metadataEventSkip(cfg, ev, notReviewed); !skip {
+	if scope, _ := metadataEventScope(cfg, ev, notReviewed); scope != ScopeSkip {
 		t.Error("an edit of the title only is not a reason to review")
 	}
 	ev.Changes.Body = &struct{}{}
-	if skip, _ := metadataEventSkip(cfg, ev, notReviewed); skip {
+	if scope, _ := metadataEventScope(cfg, ev, notReviewed); scope != ScopeFull {
 		t.Error("a body edit on an unreviewed head (intent gate) reviews")
 	}
+	if scope, _ := metadataEventScope(cfg, ev, reviewed); scope != ScopeBody {
+		t.Error("a body edit on a reviewed head re-checks the body findings")
+	}
 	cfg.Intent = nil
-	if skip, _ := metadataEventSkip(cfg, ev, notReviewed); !skip {
-		t.Error("without intent review a body edit changes nothing the review reads")
+	for _, headReviewed := range []func() bool{reviewed, notReviewed} {
+		if scope, _ := metadataEventScope(cfg, ev, headReviewed); scope != ScopeBody {
+			t.Error("without intent review a body edit only re-checks the body findings")
+		}
 	}
 }
 

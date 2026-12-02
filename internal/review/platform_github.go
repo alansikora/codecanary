@@ -583,63 +583,75 @@ func githubEvent() githubEventPayload {
 	return event
 }
 
-// metadataEventSkip decides a pull request event that changes no code —
-// a label or the PR body. It reviews only when it changes something the
-// review depends on (a tier label; the body, under intent review) and the
-// head has not been reviewed yet: a PR skipped as tier low and relabeled, or
-// one stopped for a missing intent section whose body was then fixed.
-// Otherwise the change applies from the next push. reason explains a skip;
-// "" means review.
-func metadataEventSkip(cfg *ReviewConfig, event githubEventPayload, headReviewed func() bool) (skip bool, reason string) {
+// metadataEventScope decides a pull request event that changes no code — a
+// label or the PR body. A tier label on a head not reviewed yet reviews it (a
+// PR skipped as tier low and relabeled); any other label is skipped, and a
+// tier label on a reviewed head applies from the next push.
+//
+// An edit of the body is skipped unless the body changed. On a head not
+// reviewed yet under intent review it reviews (a PR stopped for a missing
+// intent section whose body was then fixed). Otherwise it is ScopeBody: the
+// open threads that depend on the body are re-checked against it, since an
+// edit can settle them and no push will follow to do it. reason explains
+// the decision; "" means a full review.
+func metadataEventScope(cfg *ReviewConfig, event githubEventPayload, headReviewed func() bool) (scope ReviewScope, reason string) {
 	switch event.Action {
 	case "labeled", "unlabeled":
 		if event.Label == nil || !cfg.IsTierLabel(event.Label.Name) {
-			return true, "label is not a review tier"
+			return ScopeSkip, "label is not a review tier"
 		}
+		if headReviewed() {
+			return ScopeSkip, "this head was already reviewed; the change applies from the next push"
+		}
+		return ScopeFull, ""
 	case "edited":
-		if event.Changes.Body == nil || !cfg.IntentEnabled() {
-			return true, "edit does not change what the review reads"
+		if event.Changes.Body == nil {
+			return ScopeSkip, "edit does not change the PR body"
 		}
+		if cfg.IntentEnabled() && !headReviewed() {
+			return ScopeFull, ""
+		}
+		return ScopeBody, "re-checking the findings about the PR body; the rest applies from the next push"
 	default:
-		return false, ""
+		return ScopeFull, ""
 	}
-	if headReviewed() {
-		return true, "this head was already reviewed; the change applies from the next push"
-	}
-	return false, ""
 }
 
 // SkipReview skips a push to a ready PR under review_on: ready. Statuses are
 // keyed by commit, so the new HEAD would otherwise have no CodeCanary status
 // and a required check would block the PR; it gets one derived from the open
 // threads instead, without calling the model.
-func (g *GithubPlatform) SkipReview(cfg *ReviewConfig, replyOnly bool) (bool, error) {
+func (g *GithubPlatform) SkipReview(cfg *ReviewConfig, replyOnly bool) (ReviewScope, error) {
 	event := githubEvent()
 	if !replyOnly {
-		skip, reason := metadataEventSkip(cfg, event, func() bool {
+		scope, reason := metadataEventScope(cfg, event, func() bool {
 			head, err := currentHEAD()
 			return err == nil && FetchPreviousReviewSHA(g.Repo, g.PRNumber) == head
 		})
-		if skip {
+		switch scope {
+		case ScopeSkip:
 			fmt.Fprintf(os.Stderr, "Not reviewing on %q: %s\n", event.Action, reason)
-			return true, nil
+			return ScopeSkip, nil
+		case ScopeBody:
+			fmt.Fprintf(os.Stderr, "On %q: %s\n", event.Action, reason)
+			return ScopeBody, nil
 		}
 	}
 	if !skipsPush(cfg, replyOnly, event.Action) {
-		return false, nil
+		return ScopeFull, nil
 	}
 	fmt.Fprintf(os.Stderr, "review_on: ready — a push to a ready pull request is not reviewed; move it to draft and back to ready for a new review\n")
 	sha, err := currentHEAD()
 	if err != nil {
-		return true, fmt.Errorf("skipped push: %w", err)
+		return ScopeSkip, fmt.Errorf("skipped push: %w", err)
 	}
 	threads, _, _ := g.LoadPreviousFindings()
 	state, desc := skippedPushStatus(threads)
 	if err := g.SetReviewStatus(sha, state, desc); err != nil {
-		return true, fmt.Errorf("posting %s status for a skipped push: %w", g.statusContext(), err)
+		return ScopeSkip, fmt.Errorf("posting %s status for a skipped push: %w", g.statusContext(), err)
 	}
 	Stderrf(ansiGreen, "Posted %s = %s on %s (%s)\n", g.statusContext(), state, shortSHA(sha), desc)
-	return true, nil
+	return ScopeSkip, nil
 }
 
 // AtRoundLimit counts the heads other than sha that carry a CodeCanary

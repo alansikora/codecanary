@@ -92,8 +92,8 @@ func TestSkippedPushStatus(t *testing.T) {
 }
 
 func TestLocalPlatformNeverSkips(t *testing.T) {
-	skip, err := (&LocalPlatform{}).SkipReview(&ReviewConfig{ReviewOn: ReviewOnReady}, false)
-	if skip || err != nil {
-		t.Errorf("LocalPlatform.SkipReview = %v, %v; want false, nil", skip, err)
+	scope, err := (&LocalPlatform{}).SkipReview(&ReviewConfig{ReviewOn: ReviewOnReady}, false)
+	if scope != ScopeFull || err != nil {
+		t.Errorf("LocalPlatform.SkipReview = %v, %v; want ScopeFull, nil", scope, err)
 	}
 }

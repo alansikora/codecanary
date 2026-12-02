@@ -89,8 +89,8 @@ func (l *LocalPlatform) ReportUsage(tracker *UsageTracker) {
 }
 
 // SkipReview never skips: review_on governs GitHub pull request events.
-func (l *LocalPlatform) SkipReview(_ *ReviewConfig, _ bool) (bool, error) {
-	return false, nil
+func (l *LocalPlatform) SkipReview(_ *ReviewConfig, _ bool) (ReviewScope, error) {
+	return ScopeFull, nil
 }
 
 // AtRoundLimit is never reached: rounds count reviews posted to a PR.

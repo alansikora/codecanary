@@ -311,6 +311,9 @@ func FormatFindingComment(f *Finding) string {
 	}
 	icon := severityIcon(f.Severity)
 	fmt.Fprintf(&b, "%s %s **%s** \u2014 `%s`\n\n", blockingLabel(f.Severity), icon, f.Severity, f.ID)
+	if isBodyFinding(*f) {
+		b.WriteString(bodyFindingNote + "\n\n")
+	}
 	fmt.Fprintf(&b, "%s\n", f.Description)
 
 	if f.Suggestion != "" {

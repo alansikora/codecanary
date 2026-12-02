@@ -36,6 +36,8 @@ type TriagedThread struct {
 	BotLogin       string    // login of the review bot, for filtering replies
 	PriorAckReason string    // for TriagePreviouslyAcked: the previously-recorded reason (acknowledged/rebutted/dismissed)
 	Intent         *PRIntent // for an intent-* finding under intent review: the PR's intent as it reads now (see applyIntent)
+	PRBody         *string   // for a body finding: the PR description as it reads now (see applyBody)
+	BodyEdited     bool      // for a body finding: the description changed since the finding was raised
 }
 
 // ThreadResolution is the result of a per-thread Claude evaluation.
@@ -568,6 +570,9 @@ func hasNewHumanReply(t ReviewThread, botLogin string) bool {
 
 // BuildPerThreadPrompt dispatches to the appropriate prompt builder based on classification.
 func BuildPerThreadPrompt(t TriagedThread, cfg *ReviewConfig) string {
+	if t.PRBody != nil && t.Class != TriageSkip {
+		return buildBodyPrompt(t, cfg)
+	}
 	switch t.Class {
 	case TriageCodeChanged:
 		return buildCodeChangePrompt(t, cfg)
