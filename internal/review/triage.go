@@ -979,6 +979,17 @@ func LogTriage(triaged []TriagedThread) {
 
 	for _, t := range triaged {
 		label := threadLabel(t.Thread)
+		if t.PRBody != nil && t.Class != TriageSkip && t.Class != TriagePreviouslyAcked && t.Class != TriagePreviouslyFixed {
+			what := "human reply on an unchanged PR body"
+			if t.BodyEdited {
+				what = "PR body edited since the finding"
+				if t.Class == TriageCodeChangedReply {
+					what += " + human reply"
+				}
+			}
+			fmt.Fprintf(os.Stderr, "  [evaluate] %s — %s\n", label, what)
+			continue
+		}
 		switch t.Class {
 		case TriageSkip:
 			fmt.Fprintf(os.Stderr, "  [skip]     %s — no code changes, no human replies\n", label)
