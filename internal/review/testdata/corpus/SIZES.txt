@@ -1,5 +1,5 @@
 # Rendered prompt sizes, in characters.
 # Regenerate: go test ./internal/review/ -run Golden -update
-alansikora-codecanary-pr165                71560
-alansikora-codecanary-pr173               131698
-alansikora-codecanary-pr175                88230
+alansikora-codecanary-pr165                71617
+alansikora-codecanary-pr173               131755
+alansikora-codecanary-pr175                88287

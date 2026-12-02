@@ -1817,7 +1817,7 @@ Return your findings as a JSON array inside a ```json code fence. Each finding m
 
 - `id` (string): The rule ID that was violated, or a short kebab-case identifier for general findings.
 - `file` (string): The file path where the issue was found. **Must be one of the exact paths listed in "Files in This Diff" above.** If a file path does not appear in that list, do NOT reference it. If your finding relates to a file not in the diff (e.g. a downstream consequence), set `file` and `line` to the diff location that triggers the issue and mention the affected file in `description`.
-- `line` (int): The line number in the file. **Must be a line that was added or modified in the diff** (a `+` line in the diff hunk). If your finding is about a side effect on a distant line, set `line` to the diff line that *causes* the issue and describe the affected location in `description`.
+- `line` (int): The line number in the file. **Must be a line that was added or modified in the diff** (a `+` line in the diff hunk). Omit it only for a finding with `target` "body" (below). If your finding is about a side effect on a distant line, set `line` to the diff line that *causes* the issue and describe the affected location in `description`.
 - `severity` (string): One of "critical", "bug", "warning", "suggestion", or "nitpick".
   - "critical": Security vulnerabilities, data loss, crashes.
   - "bug": A logic error that causes incorrect runtime behavior for real inputs. Missing test coverage, unused parameters, typos in identifiers that happen to compile, or "what if a future caller…" concerns do NOT qualify — use "suggestion" or "nitpick" for those. If you cannot name the concrete input and the concrete wrong output, it is not a bug.

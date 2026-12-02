@@ -166,6 +166,10 @@ type GithubPlatform struct {
 	ReplyOnly bool
 	// reviewOn is the config's review_on, set by LoadRules.
 	reviewOn string
+	// bodyOnly marks the re-check of body findings after a body edit
+	// (ScopeBody, set by SkipReview). Like ReplyOnly it posts no review for
+	// a head no review ran on, under any review_on.
+	bodyOnly bool
 	// deferredResolves are the threads this run settled but its token could
 	// not resolve; see resolveOrDefer.
 	deferredResolves []string
@@ -396,6 +400,15 @@ func (g *GithubPlatform) Publish(result *ReviewResult, pr *PRData, threads []Rev
 	// posting one here would mark the head reviewed before it is.
 	if g.ReplyOnly && g.reviewOn != ReviewOnReady && result.SHA != "" && (latest == nil || latest.SHA != result.SHA) {
 		Stderrf(ansiGreen, "Head %s is not reviewed yet — leaving the result to its review\n", shortSHA(result.SHA))
+		return nil
+	}
+	// A body re-check on an unreviewed head under review_on: ready: no push
+	// review will come, and a review posted here would carry the head's
+	// baseline marker, so later reviews would skip its code. Only the head's
+	// status is refreshed from the threads.
+	if g.bodyOnly && result.SHA != "" && (latest == nil || latest.SHA != result.SHA) {
+		Stderrf(ansiGreen, "Head %s is not reviewed — posting only its status after the body re-check\n", shortSHA(result.SHA))
+		g.postReviewCommitStatus(result.SHA, summary)
 		return nil
 	}
 
@@ -642,6 +655,7 @@ func (g *GithubPlatform) SkipReview(cfg *ReviewConfig, replyOnly bool) (ReviewSc
 			// A body re-check is a reply-only run: Publish must not post a
 			// review (and its baseline marker) for a head none has run on.
 			g.ReplyOnly = true
+			g.bodyOnly = true
 			return ScopeBody, nil
 		}
 	}

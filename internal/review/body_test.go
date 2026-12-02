@@ -279,8 +279,8 @@ func TestGithubBodyEditIsReplyOnly(t *testing.T) {
 	if err != nil || scope != ScopeBody {
 		t.Fatalf("SkipReview = %v, %v; want ScopeBody", scope, err)
 	}
-	if !g.ReplyOnly {
-		t.Error("a body re-check left GithubPlatform.ReplyOnly false: Publish could mark an unreviewed head reviewed")
+	if !g.ReplyOnly || !g.bodyOnly {
+		t.Error("a body re-check left GithubPlatform.ReplyOnly or bodyOnly false: Publish could mark an unreviewed head reviewed")
 	}
 }
 
@@ -338,5 +338,30 @@ func TestBodyThreadOnRemovedFile(t *testing.T) {
 	}
 	if p := buildBodyPrompt(got, nil); strings.Contains(p, "Still open.") {
 		t.Errorf("the bot's own reply reached the evaluator as an author reply:\n%s", p)
+	}
+}
+
+// Under review_on: ready a reply on an unreviewed head may post a review (no
+// push review will), but a body re-check must not: that review would carry
+// the head's baseline marker and later reviews would skip its code. It
+// refreshes only the head's status. PATH is emptied so posting a review
+// would fail the run.
+func TestGithubBodyRecheckUnderReadyPostsOnlyTheStatus(t *testing.T) {
+	t.Setenv("GITHUB_OUTPUT", "")
+	t.Setenv("PATH", "")
+
+	var posted []string
+	g := &GithubPlatform{Repo: "owner/repo", PRNumber: 105, ReplyOnly: true, bodyOnly: true, reviewOn: ReviewOnReady}
+	g.postStatus = func(sha, state, desc string) error {
+		posted = append(posted, sha+" "+state+" "+desc)
+		return nil
+	}
+	threads := []ReviewThread{bodyThread()}
+	fixed := []fixedThread{{Index: 0, Reason: "code_change"}}
+	if err := g.Publish(&ReviewResult{SHA: "head"}, &PRData{}, threads, fixed); err != nil {
+		t.Fatalf("Publish tried to post a review for an unreviewed head: %v", err)
+	}
+	if want := "head success blocking: 0, non-blocking: 0"; len(posted) != 1 || posted[0] != want {
+		t.Errorf("statuses = %q, want [%q]", posted, want)
 	}
 }
