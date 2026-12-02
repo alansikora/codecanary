@@ -124,12 +124,14 @@ func (t TriagedThread) isAboutBody() bool {
 	return t.PRBody != nil || t.Intent != nil
 }
 
-// keepBodyThreadsOnly is the body re-check (an edit to the description of a
-// head already reviewed): only threads that depend on the description are
-// evaluated, the others are left as they are, without a model call.
+// keepBodyThreadsOnly is the body re-check (an edit to the description):
+// only threads that depend on the description are evaluated by the model.
+// Every other thread that would need an evaluation is skipped; verdicts Go
+// settles without the model (a previous ack or fix, a file removed from the
+// PR) are kept, so the status the run publishes still counts them.
 func keepBodyThreadsOnly(triaged []TriagedThread) {
 	for i := range triaged {
-		if !triaged[i].isAboutBody() {
+		if !triaged[i].isAboutBody() && needsEvaluation(triaged[i].Class) {
 			triaged[i].Class = TriageSkip
 		}
 	}

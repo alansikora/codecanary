@@ -1066,6 +1066,17 @@ func LogResolutions(triaged []TriagedThread, resolutions []ThreadResolution) {
 // fixedThread, which is what feeds the summary's Acknowledged/Rebutted/Dismissed
 // buckets. Excluding it here was the bug behind the "Still unresolved: 2" stuck
 // status on already-acked threads.
+// needsEvaluation reports whether a thread of class c is judged by the model.
+// The other classes are settled in Go: skipped, or a verdict carried forward
+// or decided without a call (file removed, previously fixed or acked).
+func needsEvaluation(c ThreadClassification) bool {
+	switch c {
+	case TriageSkip, TriageFileRemovedFromPR, TriagePreviouslyFixed, TriagePreviouslyAcked:
+		return false
+	}
+	return true
+}
+
 func countNonSkipped(triaged []TriagedThread) int {
 	n := 0
 	for _, t := range triaged {

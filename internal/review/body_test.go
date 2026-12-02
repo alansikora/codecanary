@@ -1,6 +1,7 @@
 package review
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -244,5 +245,41 @@ func TestKnownBodyFindingIsADuplicateOnAnyFile(t *testing.T) {
 	again := []Finding{{ID: "unverified-claim", File: "b.go", Target: "body", Title: "Placeholder in Testing"}}
 	if kept := FilterKnownDuplicates(again, known); len(kept) != 0 {
 		t.Errorf("a re-raised body finding on another file was kept: %+v", kept)
+	}
+}
+
+// A body edit must not drop a verdict Go carries forward: an acknowledged
+// code finding stays acknowledged, so the edit cannot turn the status red.
+func TestBodyEditKeepsAcknowledgedCodeFinding(t *testing.T) {
+	acked := codeThread(authorReply, ThreadReply{Author: BotLogin, Body: "Acknowledged. <!-- codecanary:ack:acknowledged -->"})
+	p := &limitPlatform{threads: []ReviewThread{acked}, scope: ScopeBody}
+	models := runBodyReview(t, p, bodyAfter, false, resolvedByEdit)
+
+	if n := len(models.callsTo("triage-model")); n != 0 {
+		t.Errorf("triage calls = %d, want 0: no body thread, and the ack is carried forward without the model", n)
+	}
+	s := computeReviewSummary(p.publishThreads, p.publishFixed, nil)
+	if s.Acknowledged != 1 || s.Blocking != 0 {
+		t.Errorf("summary = %+v, want the code finding still acknowledged and nothing blocking", s)
+	}
+}
+
+// GithubPlatform runs a body re-check as a reply-only run, so Publish never
+// posts a review (and its baseline marker) for a head no review ran on.
+func TestGithubBodyEditIsReplyOnly(t *testing.T) {
+	path := t.TempDir() + "/event.json"
+	if err := os.WriteFile(path, []byte(`{"action":"edited","changes":{"body":{"from":"x"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_EVENT_PATH", path)
+	t.Setenv("PATH", "") // any gh call fails the decision loudly
+
+	g := &GithubPlatform{Repo: "owner/repo", PRNumber: 105}
+	scope, err := g.SkipReview(&ReviewConfig{}, false)
+	if err != nil || scope != ScopeBody {
+		t.Fatalf("SkipReview = %v, %v; want ScopeBody", scope, err)
+	}
+	if !g.ReplyOnly {
+		t.Error("a body re-check left GithubPlatform.ReplyOnly false: Publish could mark an unreviewed head reviewed")
 	}
 }

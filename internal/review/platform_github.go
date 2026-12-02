@@ -634,6 +634,9 @@ func (g *GithubPlatform) SkipReview(cfg *ReviewConfig, replyOnly bool) (ReviewSc
 			return ScopeSkip, nil
 		case ScopeBody:
 			fmt.Fprintf(os.Stderr, "On %q: %s\n", event.Action, reason)
+			// A body re-check is a reply-only run: Publish must not post a
+			// review (and its baseline marker) for a head none has run on.
+			g.ReplyOnly = true
 			return ScopeBody, nil
 		}
 	}
