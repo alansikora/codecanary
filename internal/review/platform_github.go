@@ -358,8 +358,13 @@ func (g *GithubPlatform) Publish(result *ReviewResult, pr *PRData, threads []Rev
 		return nil
 	}
 	// The workflow's fix job runs only when the repo enabled it and this
-	// review left findings open.
-	g.writeFixOutputs(openFindingCount(threads, fixed, result.Findings))
+	// review left findings open. A reply-only run (a reply, or a re-check of
+	// the body findings after a body edit) reviewed no code, so it never
+	// starts one: a body edit is a pull_request_target event the fix job
+	// would otherwise run on.
+	if !g.ReplyOnly {
+		g.writeFixOutputs(openFindingCount(threads, fixed, result.Findings))
+	}
 
 	// Decide edit-vs-post: if the latest CodeCanary review on the PR carries
 	// the current HEAD SHA in its marker, this is either a reply-only run or

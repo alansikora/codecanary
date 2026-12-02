@@ -279,9 +279,10 @@ func ClassifyThreads(threads []ReviewThread, activityDiff, contextDiff, botLogin
 		// we skip this check to avoid incorrectly resolving all threads.
 		if len(prFileSet) > 0 && !prFileSet[t.Path] {
 			result[i] = TriagedThread{
-				Thread: t,
-				Index:  i,
-				Class:  TriageFileRemovedFromPR,
+				Thread:   t,
+				Index:    i,
+				Class:    TriageFileRemovedFromPR,
+				BotLogin: botLogin,
 			}
 			continue
 		}

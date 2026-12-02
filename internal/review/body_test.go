@@ -283,3 +283,60 @@ func TestGithubBodyEditIsReplyOnly(t *testing.T) {
 		t.Error("a body re-check left GithubPlatform.ReplyOnly false: Publish could mark an unreviewed head reviewed")
 	}
 }
+
+// A reply-only run (a reply, or the body re-check after a body edit)
+// reviewed no code, so it writes no fix outputs: a body edit is a
+// pull_request_target event the workflow's fix job would otherwise run on.
+func TestGithubReplyOnlyPublishStartsNoFix(t *testing.T) {
+	out := t.TempDir() + "/output"
+	if err := os.WriteFile(out, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_OUTPUT", out)
+	t.Setenv("PATH", "") // no gh: the latest review can't be read, nothing is posted
+
+	g := &GithubPlatform{Repo: "owner/repo", PRNumber: 105, ReplyOnly: true, FixOnCI: true}
+	threads := []ReviewThread{bodyThread(), codeThread()}
+	if err := g.Publish(&ReviewResult{SHA: "head"}, &PRData{}, threads, nil); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "findings=") || strings.Contains(string(data), "fix=") {
+		t.Errorf("a reply-only run wrote the fix job's outputs:\n%s", data)
+	}
+}
+
+// A body thread whose file left the PR is still about the body: it is judged
+// by the body, with the bot's own replies told apart from the author's, and
+// a verdict an earlier run recorded still stands.
+func TestBodyThreadOnRemovedFile(t *testing.T) {
+	ack := ThreadReply{Author: BotLogin, Body: "Acknowledged. <!-- codecanary:ack:acknowledged -->"}
+	fixedByBot := ThreadReply{Author: BotLogin, Body: "Fixed. " + fixedMarker}
+	pr := &PRData{Number: 105, Body: bodyAfter, Files: []string{"other.go"}}
+
+	classify := func(th ReviewThread) TriagedThread {
+		triaged := ClassifyThreads([]ReviewThread{th}, "", "", BotLogin, pr.Files, nil)
+		applyBody(triaged, pr)
+		return triaged[0]
+	}
+
+	got := classify(bodyThread(ack))
+	if got.Class != TriagePreviouslyAcked || got.PriorAckReason != "acknowledged" {
+		t.Errorf("acked body thread on a removed file: class %v, reason %q; want the ack carried forward", got.Class, got.PriorAckReason)
+	}
+	if got := classify(bodyThread(fixedByBot)); got.Class != TriagePreviouslyFixed {
+		t.Errorf("body thread judged fixed on a removed file: class %v, want TriagePreviouslyFixed", got.Class)
+	}
+	// Only the bot replied (not an ack): the edit is re-checked as an edit,
+	// not as an author reply.
+	got = classify(bodyThread(ThreadReply{Author: BotLogin, Body: "Still open."}))
+	if got.Class != TriageCodeChanged || got.BotLogin != BotLogin {
+		t.Errorf("body thread with only a bot reply: class %v, bot %q; want an edit re-check that knows the bot", got.Class, got.BotLogin)
+	}
+	if p := buildBodyPrompt(got, nil); strings.Contains(p, "Still open.") {
+		t.Errorf("the bot's own reply reached the evaluator as an author reply:\n%s", p)
+	}
+}

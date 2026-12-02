@@ -97,6 +97,19 @@ func applyBody(triaged []TriagedThread, pr *PRData) {
 			continue
 		}
 		t.PRBody = &pr.Body
+		// The file-removed check runs before the fixed and ack checks in
+		// ClassifyThreads; for a body thread the file does not matter, so
+		// those verdicts are looked for here too.
+		if t.Class == TriageFileRemovedFromPR {
+			replied := hasNewHumanReply(t.Thread, t.BotLogin)
+			switch {
+			case hasFixedReply(t.Thread, t.BotLogin):
+				t.Class = TriagePreviouslyFixed
+			case !replied && parsePriorAckReason(t.Thread, t.BotLogin) != "":
+				t.Class = TriagePreviouslyAcked
+				t.PriorAckReason = parsePriorAckReason(t.Thread, t.BotLogin)
+			}
+		}
 		if t.Class == TriagePreviouslyFixed || t.Class == TriagePreviouslyAcked {
 			continue
 		}
