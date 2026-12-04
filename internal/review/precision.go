@@ -3,7 +3,6 @@ package review
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -14,15 +13,20 @@ import (
 // carrying a finding marker plus its replies; the bot's last disposition
 // marker decides it:
 //
-//	fixedMarker                 a true positive: the code changed and the bot resolved the finding
-//	ack:rebutted                a false positive: the author refuted it
-//	fixReplyMarker              a false positive: the CI fix refuted it ("not applied")
-//	ack:acknowledged            counted on its own, outside precision: acknowledged without a change
+//	fixedMarker          a true positive: the code changed and the bot resolved the finding
+//	ack:rebutted         a false positive: the author refuted it
+//	fixReplyMarker       a false positive: the CI fix refuted it ("not applied")
+//	ack:acknowledged     counted on its own, outside precision: acknowledged without a change
+//	rejectedReplyMarker  undecided again: the review did not accept the reply
+//	                     before it (a fix-reply refutation included), so the
+//	                     finding stays open
 //
-// Any other marker (fix-left-open, ack:dismissed, ...) decides nothing. A
-// thread without a disposition is undecided, and split by its state on
-// GitHub: resolved by the bot, resolved by a person, or open. What those mean
-// is not established, so none counts as a true or a false positive.
+// Any other marker (fix-left-open, ack:dismissed, ack:unknown, the legacy
+// clanopy:ack, ...) decides nothing. A thread without a disposition is
+// undecided, and split by its state on GitHub: resolved by the bot, resolved
+// by a person, or open. What those mean is not established, so none counts
+// as a true or a false positive. Dispositions and states are read as they are
+// now, not as they were at the end of the window.
 
 // precisionMinimumCases is the number of decided findings below which a
 // rule's precision is flagged as too few to act on.
@@ -45,6 +49,9 @@ const (
 	dispAcknowledged
 	dispResolvedByBot
 	dispResolvedByPerson
+	// dispReopened clears an earlier disposition: the thread falls back to
+	// its state on GitHub.
+	dispReopened
 )
 
 // precisionDispositions maps the bot's reply markers to the disposition they
@@ -57,10 +64,8 @@ var precisionDispositions = []struct {
 	{ackMarkerPrefix + "rebutted" + reviewMarkerSuffix, dispFalsePositive},
 	{fixReplyMarker, dispFalsePositive},
 	{ackMarkerPrefix + "acknowledged" + reviewMarkerSuffix, dispAcknowledged},
+	{rejectedReplyMarker, dispReopened},
 }
-
-// codecanaryMarkerStart is what every CodeCanary HTML marker starts with.
-const codecanaryMarkerStart = "<!-- codecanary:"
 
 // ThreadState is a review thread's state on GitHub, keyed elsewhere by
 // the database id of the thread's first comment.
@@ -118,10 +123,17 @@ func (r *PrecisionRow) sum(o PrecisionRow) {
 func (r *PrecisionRow) finish() {
 	r.Precision = nil
 	if d := r.Decided(); d > 0 {
-		p := math.Round(float64(r.TruePositive)/float64(d)*1000) / 1000
+		p := float64(roundRatio(r.TruePositive, d, 1000)) / 1000
 		r.Precision = &p
 	}
 	r.FewCases = r.Decided() < precisionMinimumCases
+}
+
+// roundRatio returns num/den*scale rounded half up, in integers so that a
+// ratio landing exactly on a half (201/400 at 1000 is 502.5) is not pushed
+// below it by a float.
+func roundRatio(num, den, scale int) int {
+	return (2*num*scale + den) / (2 * den)
 }
 
 // PrecisionReport is the command's result: one row per configured rule
@@ -129,6 +141,10 @@ func (r *PrecisionRow) finish() {
 type PrecisionReport struct {
 	Rows  []PrecisionRow `json:"rows"`
 	Total PrecisionRow   `json:"total"`
+	// SkippedAuthors counts findings that carry a finding marker but were
+	// not posted by the review bot, by login. They are not counted: anyone
+	// who can comment can type a marker.
+	SkippedAuthors map[string]int `json:"-"`
 }
 
 // ComputePrecision counts the bot's findings posted in [since, until) (a
@@ -154,16 +170,21 @@ func ComputePrecision(comments []PRReviewComment, rules []string, states map[int
 		order = append(order, id)
 	}
 	other := &PrecisionRow{Rule: PrecisionOtherRule}
+	report := PrecisionReport{Total: PrecisionRow{Rule: precisionTotalRule}}
 
 	for _, c := range comments {
-		if c.InReplyToID != 0 || !isBotAuthor(c.User.Login) {
-			continue
-		}
-		if !withinWindow(c.CreatedAt, since, until) {
+		if c.InReplyToID != 0 || !withinWindow(c.CreatedAt, since, until) {
 			continue
 		}
 		f, ok := findingFromEmbeddedJSON(c.Body)
 		if !ok {
+			continue
+		}
+		if !isBotAuthor(c.User.Login) {
+			if report.SkippedAuthors == nil {
+				report.SkippedAuthors = map[string]int{}
+			}
+			report.SkippedAuthors[c.User.Login]++
 			continue
 		}
 		d, marked := lastDisposition(replies[c.ID])
@@ -177,7 +198,6 @@ func ComputePrecision(comments []PRReviewComment, rules []string, states map[int
 		row.add(d)
 	}
 
-	report := PrecisionReport{Total: PrecisionRow{Rule: precisionTotalRule}}
 	for _, id := range order {
 		report.Rows = append(report.Rows, *configured[id])
 	}
@@ -198,7 +218,8 @@ func ComputePrecision(comments []PRReviewComment, rules []string, states map[int
 }
 
 // lastDisposition returns the disposition of the bot's latest reply that
-// records one. Replies by anyone else decide nothing, marker or not.
+// records one. Replies by anyone else decide nothing, marker or not. A
+// rejected reply after a disposition clears it (found is false).
 func lastDisposition(replies []PRReviewComment) (disposition, bool) {
 	bot := make([]PRReviewComment, 0, len(replies))
 	for _, r := range replies {
@@ -216,12 +237,15 @@ func lastDisposition(replies []PRReviewComment) (disposition, bool) {
 			last, found = d, true
 		}
 	}
+	if last == dispReopened {
+		return 0, false
+	}
 	return last, found
 }
 
 // replyDisposition reads the first CodeCanary marker in body.
 func replyDisposition(body string) (disposition, bool) {
-	idx := strings.Index(body, codecanaryMarkerStart)
+	idx := strings.Index(body, markerPrefix)
 	if idx < 0 {
 		return 0, false
 	}
@@ -283,7 +307,7 @@ func precisionCell(r PrecisionRow) string {
 	if d == 0 {
 		return "—"
 	}
-	cell := fmt.Sprintf("%d%%", int(math.Round(float64(r.TruePositive)/float64(d)*100)))
+	cell := fmt.Sprintf("%d%%", roundRatio(r.TruePositive, d, 100))
 	if r.FewCases {
 		cell += " †"
 	}

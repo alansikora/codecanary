@@ -281,3 +281,102 @@ func TestPrecisionTenDecidedFindingsAreEnough(t *testing.T) {
 		t.Errorf("decided, few cases = %d, %v, want 10, false", r.Decided(), r.FewCases)
 	}
 }
+
+func TestPrecisionReviewRejectingTheReplyLeavesTheFindingUndecided(t *testing.T) {
+	f := newPrecisionFixture()
+	refuted := f.finding("intent-delivered")
+	f.reply(refuted, notAppliedReply)
+	f.reply(refuted, rejectedReplyMessage("the code still drops the value"))
+	f.resolve(refuted.ID, "someone")
+	rebutted := f.finding("intent-delivered")
+	f.reply(rebutted, rebuttedReply)
+	f.reply(rebutted, rejectedReplyMessage(""))
+	// A rejection settles nothing either way: a later disposition decides.
+	fixedLater := f.finding("intent-delivered")
+	f.reply(fixedLater, notAppliedReply)
+	f.reply(fixedLater, rejectedReplyMessage(""))
+	f.reply(fixedLater, fixedReply)
+
+	r := f.row(t, "intent-delivered")
+	got := []int{r.Findings, r.TruePositive, r.FalsePositive, r.ResolvedByPerson, r.Open}
+	if want := []int{3, 1, 0, 1, 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("findings, TP, FP, by person, open = %v, want %v", got, want)
+	}
+}
+
+func TestPrecisionOtherMarkersDecideNothing(t *testing.T) {
+	for _, body := range []string{
+		acknowledgmentMessage("dismissed"),
+		acknowledgmentMessage("unknown"),
+		legacyAckPrefix + "rebutted" + reviewMarkerSuffix + "\nAuthor provided a technical rebuttal.",
+		leftOpenReply,
+		rejectedReplyMessage(""),
+	} {
+		f := newPrecisionFixture()
+		f.reply(f.finding("api-conventions"), body)
+		r := f.row(t, "api-conventions")
+		if r.Open != 1 || r.Findings != 1 {
+			t.Errorf("reply %q: findings %d, open %d, want 1 and 1", body, r.Findings, r.Open)
+		}
+	}
+}
+
+func TestPrecisionLatestReplyDecidesWhateverTheListOrder(t *testing.T) {
+	f := newPrecisionFixture()
+	root := f.finding("api-conventions")
+	// Listed newest first: the rebuttal at 12:05 comes after the fix at 12:01.
+	rebuttal := f.reply(root, rebuttedReply)
+	rebuttal.CreatedAt = "2026-11-10T12:05:00Z"
+	fix := f.reply(root, fixedReply)
+	fix.CreatedAt = "2026-11-10T12:01:00Z"
+	f.comments = []PRReviewComment{root, rebuttal, fix}
+
+	r := f.row(t, "api-conventions")
+	if r.TruePositive != 0 || r.FalsePositive != 1 {
+		t.Errorf("TP, FP = %d, %d, want 0, 1", r.TruePositive, r.FalsePositive)
+	}
+}
+
+func TestPrecisionFirstMarkerInAReplyDecides(t *testing.T) {
+	f := newPrecisionFixture()
+	f.reply(f.finding("api-conventions"), fixedMarker+"\n"+rebuttedReply)
+	f.reply(f.finding("api-conventions"), leftOpenReply+"\n"+fixedMarker)
+
+	r := f.row(t, "api-conventions")
+	got := []int{r.TruePositive, r.FalsePositive, r.Open}
+	if want := []int{1, 0, 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("TP, FP, open = %v, want %v", got, want)
+	}
+}
+
+func TestPrecisionRoundsHalfUpFromTheCounts(t *testing.T) {
+	r := PrecisionRow{TruePositive: 201, FalsePositive: 199} // 0.5025
+	r.finish()
+	if r.Precision == nil || *r.Precision != 0.503 {
+		t.Errorf("precision = %v, want 0.503", r.Precision)
+	}
+	if got := precisionCell(r); got != "50%" {
+		t.Errorf("cell = %q, want 50%%", got)
+	}
+	r = PrecisionRow{TruePositive: 1, FalsePositive: 7} // 12.5%
+	r.finish()
+	if got := precisionCell(r); got != "13% †" {
+		t.Errorf("cell = %q, want 13%% †", got)
+	}
+}
+
+func TestPrecisionFindingsByAnotherLoginAreSkippedAndReported(t *testing.T) {
+	f := newPrecisionFixture()
+	f.comment(findingBody("api-conventions"), "maintainer", 0, "2026-11-10T12:00:00Z")
+	f.comment(findingBody("api-conventions"), "maintainer", 0, "2026-11-10T12:00:00Z")
+	f.finding("api-conventions")
+	f.comment("a plain review comment", "maintainer", 0, "2026-11-10T12:00:00Z")
+
+	report := f.report()
+	if report.Total.Findings != 1 {
+		t.Errorf("total findings = %d, want 1", report.Total.Findings)
+	}
+	if want := map[string]int{"maintainer": 2}; !reflect.DeepEqual(report.SkippedAuthors, want) {
+		t.Errorf("skipped = %v, want %v", report.SkippedAuthors, want)
+	}
+}

@@ -17,16 +17,21 @@ import (
 // GitHub reads for `codecanary review precision`. Read-only: review
 // comments, review thread states and the review policy file.
 
-// reviewPolicyPath is the repo's shared review policy, the source of rule ids.
-const reviewPolicyPath = ".codecanary/review.yml"
+// Review policy files on the default branch, the source of rule ids. The
+// local one is appended to the shared one, as when CI reads them
+// (mergeLocalPolicy).
+const (
+	reviewPolicyPath      = ".codecanary/review.yml"
+	reviewLocalPolicyPath = ".codecanary/review.local.yml"
+)
 
 // PrecisionData is what ComputePrecision needs from GitHub.
 type PrecisionData struct {
 	Comments []PRReviewComment
 	States   map[int64]ThreadState
 	Rules    []string
-	// RulesFound is false when the repo has no review.yml on its default
-	// branch, so every finding lands in the free-form row.
+	// RulesFound is false when the repo has neither policy file on its
+	// default branch, so every finding lands in the free-form row.
 	RulesFound bool
 }
 
@@ -171,22 +176,40 @@ func fetchThreadStates(owner, name string, number int, states map[int64]ThreadSt
 }
 
 // fetchRuleIDs reads the rule ids of the review policy on the repository's
-// default branch. found is false when the file does not exist there.
+// default branch. found is false when neither policy file exists there.
 func fetchRuleIDs(owner, name string) (ids []string, found bool, err error) {
-	out, err := runGhJSON("api", "-H", "Accept: application/vnd.github.raw",
-		fmt.Sprintf("repos/%s/%s/contents/%s", owner, name, reviewPolicyPath))
+	policy, err := fetchReviewPolicy(owner, name, reviewPolicyPath)
 	if err != nil {
-		if strings.Contains(err.Error(), "HTTP 404") {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("fetching %s: %w", reviewPolicyPath, err)
+		return nil, false, err
 	}
-	var policy ReviewPolicy
-	if err := yaml.Unmarshal(out, &policy); err != nil {
-		return nil, false, fmt.Errorf("parsing %s: %w", reviewPolicyPath, err)
+	local, err := fetchReviewPolicy(owner, name, reviewLocalPolicyPath)
+	if err != nil {
+		return nil, false, err
 	}
-	for _, r := range policy.Rules {
+	merged := mergeLocalPolicy(policy, local)
+	if merged == nil {
+		return nil, false, nil
+	}
+	for _, r := range merged.Rules {
 		ids = append(ids, r.ID)
 	}
 	return ids, true, nil
+}
+
+// fetchReviewPolicy reads one policy file from the default branch; nil when
+// it does not exist.
+func fetchReviewPolicy(owner, name, path string) (*ReviewPolicy, error) {
+	out, err := runGhJSON("api", "-H", "Accept: application/vnd.github.raw",
+		fmt.Sprintf("repos/%s/%s/contents/%s", owner, name, path))
+	if err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("fetching %s: %w", path, err)
+	}
+	var policy ReviewPolicy
+	if err := yaml.Unmarshal(out, &policy); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	return &policy, nil
 }

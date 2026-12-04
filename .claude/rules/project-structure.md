@@ -21,6 +21,7 @@ cmd/
       mode.go      # codecanary mode — detect which loop the codecanary-fix skill runs (JSON is load-bearing)
       signoff.go   # codecanary signoff — post the commit status from the latest local review
       costs.go     # codecanary costs — usage summary from a review run
+      precision.go # codecanary review precision — each rule's precision from the bot's review threads (reads GitHub only)
       upgrade.go   # codecanary upgrade — self-update, then offer a skill refresh
       install_skill.go # codecanary install-skill — write embedded Claude skill to disk
       setup.go     # codecanary setup [local|github]
@@ -65,6 +66,8 @@ internal/
     usage.go             # Token tracking, budget checking
     github.go            # GitHub API calls (fetch threads, post reviews)
     comments.go          # PR review comment fetch + finding marker parser + review-check watcher
+    precision.go         # Precision per rule from thread dispositions (pure counting + markdown/JSON)
+    precision_github.go  # GitHub reads for precision: repo review comments, thread states, rule ids
     checks.go            # Required-check fetch/wait for `codecanary checks`
     mode.go              # DetectMode() for `codecanary mode`
     review_on.go         # review_on: ready skip logic

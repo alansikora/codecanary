@@ -116,7 +116,7 @@ Same required-check config works for both paths: the bot satisfies the check on 
 |---------|-------------|
 | `codecanary review [pr-number]` | Review a PR or local diff |
 | `codecanary findings [pr-number]` | Fetch bot findings for a PR (markdown or JSON) |
-| `codecanary review precision --since YYYY-MM-DD` | Per rule, how many of the bot's findings were fixed (true positives), rebutted or refuted (false positives), acknowledged, or left without a disposition, from the repo's review threads on GitHub. `--until`, `--repo owner/name`, `--output json`. Reads GitHub only; precision covers only the threads with a disposition marker, which are not a random sample |
+| `codecanary review precision --since YYYY-MM-DD` | Per rule, how many of the bot's findings were fixed (true positives), rebutted or refuted (false positives), acknowledged, or left without a disposition, from the repo's review threads on GitHub. `--until`, `-r owner/name`, `-o json`. Reads GitHub only; dispositions are read as of now. Precision covers only the threads with a disposition marker, which are not a random sample |
 | `codecanary reply --url <URL> --body <text>` | Post a reply on a review-comment thread (used by the skill when skipping) |
 | `codecanary checks [pr-number]` | Report a PR's required checks other than CodeCanary's own; `--watch` waits until they pass or one fails |
 | `codecanary fix <pr-number>` | Apply or refute a PR's open findings and push the fix — run by the workflow's `fix` job when `fix.enabled` is set (see [fixing findings in CI](#fixing-findings-in-ci)) |

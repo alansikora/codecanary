@@ -55,17 +55,19 @@ const MaxFindingProximity = 20
 var reviewMarkerPrefixes = []string{"<!-- codecanary:review ", "<!-- clanopy:review "}
 
 const (
+	// markerPrefix starts every CodeCanary HTML marker.
+	markerPrefix        = "<!-- codecanary:"
 	reviewMarkerSuffix  = " -->"
-	findingMarkerPrefix = "<!-- codecanary:finding "
-	ackMarkerPrefix     = "<!-- codecanary:ack:"
+	findingMarkerPrefix = markerPrefix + "finding "
+	ackMarkerPrefix     = markerPrefix + "ack:"
 	// rejectedReplyMarker marks the bot's answer to an author reply triage
 	// did not accept (resolve_accepted_replies).
-	rejectedReplyMarker = "<!-- codecanary:reply-rejected -->"
+	rejectedReplyMarker = markerPrefix + "reply-rejected" + reviewMarkerSuffix
 	// fixedMarker marks the bot's reply on a thread a review judged fixed by
 	// a code change but could not resolve itself (the action's review token
 	// cannot). Later runs read it and resolve the thread without judging it
 	// again; see TriagePreviouslyFixed.
-	fixedMarker     = "<!-- codecanary:fixed -->"
+	fixedMarker     = markerPrefix + "fixed" + reviewMarkerSuffix
 	legacyAckPrefix = "<!-- clanopy:ack:"
 )
 
