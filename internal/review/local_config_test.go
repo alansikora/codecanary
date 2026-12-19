@@ -10,7 +10,7 @@ import (
 
 // localRepo makes a git repo with the given origin URL (none when empty),
 // moves the test into it, and gives it a temporary home.
-func localRepo(t *testing.T, origin string) (dir, home string) {
+func configRepo(t *testing.T, origin string) (dir, home string) {
 	t.Helper()
 	t.Setenv("GITHUB_ACTIONS", "")
 	dir = t.TempDir()
@@ -45,7 +45,7 @@ func sameFile(t *testing.T, got, want string) {
 }
 
 func TestFindConfig_PersonalPerRepoWins(t *testing.T) {
-	dir, home := localRepo(t, "git@github.com:acme/widgets.git")
+	dir, home := configRepo(t, "git@github.com:acme/widgets.git")
 	personal := filepath.Join(home, ".codecanary", "repos", "acme", "widgets", "config.yml")
 	writeFileAt(t, personal)
 	writeFileAt(t, filepath.Join(dir, ".codecanary", "config.yml"))
@@ -59,7 +59,7 @@ func TestFindConfig_PersonalPerRepoWins(t *testing.T) {
 }
 
 func TestFindConfig_RepoConfigBeforeLegacyGlobal(t *testing.T) {
-	dir, home := localRepo(t, "git@github.com:acme/widgets.git")
+	dir, home := configRepo(t, "git@github.com:acme/widgets.git")
 	repoCfg := filepath.Join(dir, ".codecanary", "config.yml")
 	writeFileAt(t, repoCfg)
 	writeFileAt(t, filepath.Join(home, ".codecanary", "config.yml"))
@@ -73,7 +73,7 @@ func TestFindConfig_RepoConfigBeforeLegacyGlobal(t *testing.T) {
 
 func TestFindConfig_RepoConfigWithoutGitHubOrigin(t *testing.T) {
 	for _, origin := range []string{"", "/srv/git/local.git"} {
-		dir, _ := localRepo(t, origin)
+		dir, _ := configRepo(t, origin)
 		repoCfg := filepath.Join(dir, ".codecanary", "config.yml")
 		writeFileAt(t, repoCfg)
 
@@ -86,7 +86,7 @@ func TestFindConfig_RepoConfigWithoutGitHubOrigin(t *testing.T) {
 }
 
 func TestFindConfig_LegacyGlobalWhenNothingElse(t *testing.T) {
-	_, home := localRepo(t, "git@github.com:acme/widgets.git")
+	_, home := configRepo(t, "git@github.com:acme/widgets.git")
 	legacy := filepath.Join(home, ".codecanary", "config.yml")
 	writeFileAt(t, legacy)
 
@@ -98,7 +98,7 @@ func TestFindConfig_LegacyGlobalWhenNothingElse(t *testing.T) {
 }
 
 func TestFindConfig_NoneFound(t *testing.T) {
-	_, home := localRepo(t, "git@github.com:acme/widgets.git")
+	_, home := configRepo(t, "git@github.com:acme/widgets.git")
 	_, err := FindConfig()
 	want := "no local config found at " + filepath.Join(home, ".codecanary", "repos", "acme", "widgets", "config.yml") +
 		" and no .codecanary/config.yml in the repository — run `codecanary setup local`"
@@ -108,7 +108,7 @@ func TestFindConfig_NoneFound(t *testing.T) {
 }
 
 func TestFindConfig_NoneFoundWithoutSlug(t *testing.T) {
-	localRepo(t, "/srv/git/local.git")
+	configRepo(t, "/srv/git/local.git")
 	_, err := FindConfig()
 	want := "no config found: add .codecanary/config.yml to the repository, or run `codecanary setup local` in a clone with a GitHub origin remote"
 	if err == nil || err.Error() != want {
@@ -117,7 +117,7 @@ func TestFindConfig_NoneFoundWithoutSlug(t *testing.T) {
 }
 
 func TestFindConfig_GitHubActionsUnchanged(t *testing.T) {
-	dir, home := localRepo(t, "git@github.com:acme/widgets.git")
+	dir, home := configRepo(t, "git@github.com:acme/widgets.git")
 	repoCfg := filepath.Join(dir, ".codecanary", "config.yml")
 	writeFileAt(t, repoCfg)
 	writeFileAt(t, filepath.Join(home, ".codecanary", "repos", "acme", "widgets", "config.yml"))
@@ -135,7 +135,7 @@ func TestLocalReviewNeverRunsGh(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fake gh is a shell script")
 	}
-	dir, _ := localRepo(t, "/srv/git/local.git")
+	dir, _ := configRepo(t, "/srv/git/local.git")
 	t.Setenv("CODECANARY_NO_TELEMETRY", "1")
 
 	bin := t.TempDir()
