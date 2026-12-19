@@ -84,6 +84,12 @@ type PRData struct {
 	FullDiff     string // unfiltered diff for finding validation (set by prepareReview)
 	Files        []string
 	FileContents map[string]string // path -> full file content
+
+	// Local mode only (empty for a PR): TreeSHA is the git tree of the
+	// working tree that was reviewed (see WorkingTreeSnapshot) and
+	// MergeBaseSHA the commit it was diffed against.
+	TreeSHA      string
+	MergeBaseSHA string
 	// LocalIntent is the intent a local review's caller passed (nil: none),
 	// playing the role of the PR body for intent review. Body stays empty
 	// locally, so nothing else that reads the description is affected.

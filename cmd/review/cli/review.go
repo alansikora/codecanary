@@ -14,7 +14,7 @@ import (
 var reviewCmd = &cobra.Command{
 	Use:              "review [pr-number]",
 	Short:            "Review a pull request",
-	Long:             "Review a pull request. Without --post, always runs locally against the branch diff (uncommitted changes included) and persists state under ~/.codecanary/repos/<owner>/<repo>/state/ (or in --state-dir / $CODECANARY_STATE_DIR, as <dir>/<branch>.json). With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
+	Long:             "Review a pull request. Without --post, always runs locally against the branch diff and persists state under ~/.codecanary/repos/<owner>/<repo>/state/ (or in --state-dir / $CODECANARY_STATE_DIR, as <dir>/<branch>.json). By default the working tree is reviewed as it is: committed, staged, unstaged and untracked (non-ignored) changes are all included, even with no commit ahead of the base; --require-clean refuses instead when any of them exists. With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
 	Args:             cobra.ArbitraryArgs,
 	TraverseChildren: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -27,6 +27,7 @@ var reviewCmd = &cobra.Command{
 		claudePath, _ := cmd.Flags().GetString("claude-path")
 		baseBranch, _ := cmd.Flags().GetString("base")
 		failOn, _ := cmd.Flags().GetString("fail-on")
+		requireClean, _ := cmd.Flags().GetBool("require-clean")
 		stateDir, _ := cmd.Flags().GetString("state-dir")
 
 		tier, _ := cmd.Flags().GetString("tier")
@@ -36,6 +37,10 @@ var reviewCmd = &cobra.Command{
 			if err := review.ValidateSeverity(failOn); err != nil {
 				return fmt.Errorf("--fail-on: %w", err)
 			}
+		}
+
+		if post && requireClean {
+			return fmt.Errorf("--require-clean applies to local reviews only; it cannot be combined with --post")
 		}
 
 		// GitHub mode — only when posting. Requires a PR (explicit or auto-detected).
@@ -95,6 +100,12 @@ var reviewCmd = &cobra.Command{
 		if replyOnly {
 			review.Stderrf(review.ColorYellow, "Warning: --reply-only ignored in local mode\n")
 			replyOnly = false
+		}
+
+		if requireClean {
+			if err := review.RequireCleanWorkingTree(); err != nil {
+				return err
+			}
 		}
 
 		store, err := review.NewStateStore(stateDir)
@@ -164,6 +175,7 @@ func init() {
 	reviewCmd.Flags().StringP("base", "b", "", "Base branch for local review (auto-detected if empty)")
 	reviewCmd.Flags().String("state-dir", "", stateDirUsage)
 	reviewCmd.Flags().String("fail-on", "", "Exit non-zero when findings at or above this severity exist (critical, bug, warning, suggestion, nitpick)")
+	reviewCmd.Flags().Bool("require-clean", false, "Local review only: refuse to run when the working tree has uncommitted or untracked (non-ignored) changes; by default they are included")
 	reviewCmd.Flags().String("tier", "", "Tier to review under (local review; a configured tier name, default: default_tier). With --post the tier comes from the PR's labels")
 	reviewCmd.Flags().String("intent-file", "", "File holding the intent the diff is reviewed against, in place of the PR body (local review with intent.enabled; - reads stdin). Parsed like a PR body; a file with no intent heading is wholly the intent")
 	reviewCmd.PersistentFlags().Bool("dry-run", false, "Show prompt without running Claude")
