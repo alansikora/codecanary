@@ -606,11 +606,30 @@ func TestLoadReviewConfig_ExecTrust(t *testing.T) {
 	t.Run("legacy global config", func(t *testing.T) {
 		_, home := configRepo(t, "")
 		write(t, filepath.Join(home, ".codecanary", "config.yml"))
+		legacy := filepath.Join(home, ".codecanary", "config.yml")
 		var c *ReviewConfig
 		var err error
-		captureStderr(t, func() { c, err = LoadReviewConfig("") })
-		if err != nil || !c.ExecEnabled() {
-			t.Errorf("exec = %v (%v), want on (the user's own file)", c.ExecEnabled(), err)
+		out := captureStderr(t, func() { c, err = LoadReviewConfig("") })
+		if err != nil || c.ExecEnabled() {
+			t.Errorf("exec = %v (%v), want off: one file for every repository names no trusted one", c.ExecEnabled(), err)
+		}
+		want := "Warning: ignoring claude_review_exec from the legacy global config " + legacy + ": it lets the reviewer run commands, so it is honoured only from a config you trust (passed with -c, or your personal config for the repository); pass -c " + legacy + " to trust it\n"
+		if !strings.Contains(out, want) {
+			t.Errorf("stderr = %q, want it to hold %q", out, want)
+		}
+	})
+	t.Run("repository config in GitHub Actions", func(t *testing.T) {
+		dir, _ := configRepo(t, "git@github.com:acme/widgets.git")
+		write(t, filepath.Join(dir, ".codecanary", "config.yml"))
+		t.Setenv("GITHUB_ACTIONS", "true")
+		var c *ReviewConfig
+		var err error
+		out := captureStderr(t, func() { c, err = LoadReviewConfig("") })
+		if err != nil || c.ExecEnabled() {
+			t.Errorf("exec = %v (%v), want off in CI", c.ExecEnabled(), err)
+		}
+		if !strings.Contains(out, "Warning: ignoring claude_review_exec from the repository config ") {
+			t.Errorf("stderr = %q, want the warning", out)
 		}
 	})
 }

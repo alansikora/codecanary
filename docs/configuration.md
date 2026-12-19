@@ -249,7 +249,7 @@ codecanary review -c ~/codecanary-exec.yml
 
 With it on, the review model's tools are `Read,Grep,Glob,Bash` (whatever `claude_review_tools` says), and a line in its system prompt says what commands are for and where they run. The triage model stays tool-less and the fix model never gets `Bash`.
 
-**Where it is honoured.** Only on a local review (`codecanary review` without `--post`), and only from a config you trust: one passed with `-c`, your personal per-repo config, or the legacy global `~/.codecanary/config.yml` (your own file, so trusted like the personal one). From a repository's own `.codecanary/config.yml` found by searching, it is dropped with a warning that says why and how to trust the file:
+**Where it is honoured.** Only on a local review (`codecanary review` without `--post`), and only from a config you trust: one passed with `-c`, or your personal per-repo config. From a repository's own `.codecanary/config.yml` found by searching (locally or in CI), and from the legacy global `~/.codecanary/config.yml` (one file for every repository, so it cannot say whose code you trust to run), it is dropped with a warning that says why and how to trust the file:
 
 ```
 Warning: ignoring claude_review_exec from the repository config <path>: it lets the reviewer run commands, so it is honoured only from a config you trust (passed with -c, or your personal config for the repository); pass -c <path> to trust it

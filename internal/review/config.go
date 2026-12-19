@@ -934,12 +934,20 @@ func (c *ReviewConfig) dropUntrustedKeys(path string) {
 	if len(dropped) > 0 {
 		Stderrf(ansiYellow, "Warning: ignoring %s from the repository config %s; pass -c %s to trust it in full\n", strings.Join(dropped, ", "), path, path)
 	}
-	// claude_review_exec gets its own warning, which says why: a cloned
-	// repository could otherwise turn on running commands for its own review.
-	if c.ExecEnabled() {
-		c.ClaudeReviewExec = nil
-		Stderrf(ansiYellow, "Warning: ignoring claude_review_exec from the repository config %s: it lets the reviewer run commands, so it is honoured only from a config you trust (passed with -c, or your personal config for the repository); pass -c %s to trust it\n", path, path)
+	// A cloned repository could otherwise turn on running commands for its
+	// own review.
+	c.dropUntrustedExec("the repository config", path)
+}
+
+// dropUntrustedExec turns claude_review_exec off, saying why, when it is on in
+// a config the caller did not name: it is honoured only from a file passed
+// with -c or the personal per-repo config. what names the kind of config.
+func (c *ReviewConfig) dropUntrustedExec(what, path string) {
+	if !c.ExecEnabled() {
+		return
 	}
+	c.ClaudeReviewExec = nil
+	Stderrf(ansiYellow, "Warning: ignoring claude_review_exec from %s %s: it lets the reviewer run commands, so it is honoured only from a config you trust (passed with -c, or your personal config for the repository); pass -c %s to trust it\n", what, path, path)
 }
 
 // configSource says where FindConfig found the config, which decides how far
