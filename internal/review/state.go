@@ -19,17 +19,50 @@ type LocalState struct {
 	ReviewedAt string    `json:"reviewed_at"`
 }
 
-// LoadLocalState reads the state file for the given branch.
+// StateDirEnvVar names the environment variable that overrides where the
+// local review state lives. The --state-dir flag wins over it.
+const StateDirEnvVar = "CODECANARY_STATE_DIR"
+
+// StateStore is the single source of truth for where the local review state
+// for a branch lives. The zero value is the default layout under
+// ~/.codecanary; NewStateStore builds one that honours --state-dir and
+// CODECANARY_STATE_DIR.
+type StateStore struct {
+	override string // absolute directory chosen by the caller; empty = default layout
+}
+
+// NewStateStore resolves the state location once: flag, then
+// CODECANARY_STATE_DIR, then the default layout. A relative path resolves
+// against the current working directory and is stored absolute.
+func NewStateStore(flag string) (StateStore, error) {
+	dir := flag
+	if dir == "" {
+		dir = os.Getenv(StateDirEnvVar)
+	}
+	if dir == "" {
+		return StateStore{}, nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return StateStore{}, fmt.Errorf("resolving state dir %q: %w", dir, err)
+	}
+	return StateStore{override: abs}, nil
+}
+
+// overridden reports whether the caller chose the state directory.
+func (s StateStore) overridden() bool { return s.override != "" }
+
+// Load reads the state file for the given branch.
 // Returns nil, nil if no state file exists.
 //
-// If the preferred (repo-scoped) file is missing but a legacy
-// (branch-only) file exists, the legacy file is read — the next
-// SaveLocalState call will migrate it to the preferred location.
-func LoadLocalState(branch string) (*LocalState, error) {
-	preferred, legacy := stateFilePaths(branch)
+// With the default layout, if the preferred (repo-scoped) file is missing but
+// a legacy (branch-only) file exists, the legacy file is read — the next Save
+// migrates it to the preferred location. With an overridden directory there is
+// no legacy fallback.
+func (s StateStore) Load(branch string) (*LocalState, error) {
+	preferred, legacy := s.filePaths(branch)
 
-	path := preferred
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(preferred)
 	if err != nil && os.IsNotExist(err) && preferred != legacy {
 		data, err = os.ReadFile(legacy)
 	}
@@ -47,13 +80,18 @@ func LoadLocalState(branch string) (*LocalState, error) {
 	return &state, nil
 }
 
-// SaveLocalState writes the state file for the given branch to the
-// repo-scoped path. If a legacy (branch-only) file exists, it is
-// removed after the new file is written successfully.
-func SaveLocalState(branch string, state *LocalState) error {
-	preferred, legacy := stateFilePaths(branch)
+// Save writes the state file for the given branch. With the default layout it
+// goes to the repo-scoped path and any legacy (branch-only) file is removed
+// afterwards. With an overridden directory the legacy file is left alone: the
+// caller owns that directory.
+func (s StateStore) Save(branch string, state *LocalState) error {
+	preferred, legacy := s.filePaths(branch)
 
-	if err := os.MkdirAll(filepath.Dir(preferred), 0o755); err != nil {
+	dirMode := os.FileMode(0o755)
+	if s.overridden() {
+		dirMode = 0o700
+	}
+	if err := os.MkdirAll(filepath.Dir(preferred), dirMode); err != nil {
 		return fmt.Errorf("creating state directory: %w", err)
 	}
 
@@ -76,28 +114,33 @@ func SaveLocalState(branch string, state *LocalState) error {
 	return nil
 }
 
-// stateFilePaths returns the preferred and legacy state file paths
-// for the given branch.
+// filePaths returns the preferred and legacy state file paths for the branch.
 //
+//	override:  <dir>/<branch>.json            (legacy == preferred)
 //	preferred: ~/.codecanary/repos/<owner>/<repo>/state/<branch>.json
 //	legacy:    ~/.codecanary/state/<branch>.json
 //
-// If the repo slug cannot be derived (no git remote), both paths
-// collapse to the legacy path — we keep working rather than erroring.
-// Branch-name slashes are replaced with dashes for filesystem safety.
-func stateFilePaths(branch string) (preferred, legacy string) {
+// With the default layout, if the repo slug cannot be derived (no git
+// remote), both paths collapse to the legacy path — we keep working rather
+// than erroring. Branch-name slashes are replaced with dashes for filesystem
+// safety.
+func (s StateStore) filePaths(branch string) (preferred, legacy string) {
+	safe := strings.ReplaceAll(branch, "/", "-") + ".json"
+	if s.overridden() {
+		p := filepath.Join(s.override, safe)
+		return p, p
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = "."
 	}
-	safe := strings.ReplaceAll(branch, "/", "-")
-	legacy = filepath.Join(home, ".codecanary", "state", safe+".json")
+	legacy = filepath.Join(home, ".codecanary", "state", safe)
 
 	slug, err := RepoSlug()
 	if err != nil {
 		return legacy, legacy
 	}
-	preferred = filepath.Join(home, ".codecanary", "repos", slug, "state", safe+".json")
+	preferred = filepath.Join(home, ".codecanary", "repos", slug, "state", safe)
 	return preferred, legacy
 }
 

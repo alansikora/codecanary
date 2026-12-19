@@ -236,7 +236,7 @@ func TestLocalIncrementalDiffLegacyStateWithoutTree(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	r.write("a.txt", "one\nTWO\nthree\n")
 	reviewed := r.commitAll("first")
-	if err := SaveLocalState("feature", &LocalState{SHA: reviewed, Branch: "feature"}); err != nil {
+	if err := (StateStore{}).Save("feature", &LocalState{SHA: reviewed, Branch: "feature"}); err != nil {
 		t.Fatal(err)
 	}
 	r.write("b.txt", "bee\nlegacy\n")
@@ -266,7 +266,7 @@ func TestLocalIncrementalMissingTreeFallsBack(t *testing.T) {
 	r.write("a.txt", "one\nTWO\nthree\n")
 	reviewed := r.commitAll("first")
 	missing := strings.Repeat("a", 40)
-	if err := SaveLocalState("feature", &LocalState{SHA: reviewed, Tree: missing, Branch: "feature"}); err != nil {
+	if err := (StateStore{}).Save("feature", &LocalState{SHA: reviewed, Tree: missing, Branch: "feature"}); err != nil {
 		t.Fatal(err)
 	}
 	r.write("b.txt", "bee\nmore\n")
@@ -324,23 +324,25 @@ func TestLocalIncrementalDiffAfterRebaseIgnoresBaseChanges(t *testing.T) {
 // timestamp: stamped "now", it would make git trust the stale entry.
 func TestWorkingTreeSnapshotSeesSameSecondSameSizeEdit(t *testing.T) {
 	r := localRepo(t)
+	// The racy state needs three timestamps in one second: the entry git
+	// records for a.txt (the first write), the index file, and the edit.
+	stat := func(parts ...string) int64 {
+		info, err := os.Stat(filepath.Join(append([]string{r.dir}, parts...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime().Unix()
+	}
 	for attempt := 0; ; attempt++ {
 		r.write("a.txt", "one\nold\nthree\n")
+		recorded := stat("a.txt")
 		r.git("add", "a.txt")
 		r.write("a.txt", "one\nnew\nthree\n")
-		idx, err := os.Stat(filepath.Join(r.dir, ".git", "index"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		file, err := os.Stat(filepath.Join(r.dir, "a.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if idx.ModTime().Unix() == file.ModTime().Unix() {
+		if recorded == stat(".git", "index") && recorded == stat("a.txt") {
 			break
 		}
 		if attempt == 5 {
-			t.Skip("could not write the index and the file in the same second")
+			t.Skip("could not write the file, the index and the edit in the same second")
 		}
 	}
 	time.Sleep(1100 * time.Millisecond)

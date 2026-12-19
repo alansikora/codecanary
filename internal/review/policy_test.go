@@ -372,7 +372,7 @@ func TestBaseRulesComeFromBaseCommit(t *testing.T) {
 	if cfg.Context != "base rules" {
 		t.Errorf("review.yml context = %q, want the base copy", cfg.Context)
 	}
-	docs := readProjectDocsFrom(root, []string{"pkg/a.go"})
+	docs := readProjectDocsFrom(root, []string{"pkg/a.go"}, false)
 	if docs["CLAUDE.md"] != "base agents doc" {
 		t.Errorf("in-tree symlink should be followed: %q", docs["CLAUDE.md"])
 	}

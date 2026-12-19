@@ -12,7 +12,7 @@ import (
 var reviewCmd = &cobra.Command{
 	Use:              "review [pr-number]",
 	Short:            "Review a pull request",
-	Long:             "Review a pull request. Without --post, always runs locally against the branch diff and persists state under ~/.codecanary/state/. By default the working tree is reviewed as it is: committed, staged, unstaged and untracked (non-ignored) changes are all included, even with no commit ahead of the base; --require-clean refuses instead when any of them exists. With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
+	Long:             "Review a pull request. Without --post, always runs locally against the branch diff and persists state under ~/.codecanary/repos/<owner>/<repo>/state/ (or in --state-dir / $CODECANARY_STATE_DIR, as <dir>/<branch>.json). By default the working tree is reviewed as it is: committed, staged, unstaged and untracked (non-ignored) changes are all included, even with no commit ahead of the base; --require-clean refuses instead when any of them exists. With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
 	Args:             cobra.ArbitraryArgs,
 	TraverseChildren: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -26,6 +26,7 @@ var reviewCmd = &cobra.Command{
 		baseBranch, _ := cmd.Flags().GetString("base")
 		failOn, _ := cmd.Flags().GetString("fail-on")
 		requireClean, _ := cmd.Flags().GetBool("require-clean")
+		stateDir, _ := cmd.Flags().GetString("state-dir")
 
 		if failOn != "" {
 			if err := review.ValidateSeverity(failOn); err != nil {
@@ -56,6 +57,9 @@ var reviewCmd = &cobra.Command{
 			}
 			if baseBranch != "" {
 				review.Stderrf(review.ColorYellow, "Warning: --base ignored in --post mode\n")
+			}
+			if stateDir != "" {
+				review.Stderrf(review.ColorYellow, "Warning: --state-dir ignored in --post mode\n")
 			}
 			return review.Run(review.RunOptions{
 				Repo:           repo,
@@ -93,14 +97,24 @@ var reviewCmd = &cobra.Command{
 			}
 		}
 
+		store, err := review.NewStateStore(stateDir)
+		if err != nil {
+			return err
+		}
+
 		pr, err := review.FetchLocalDiff(baseBranch)
 		if err != nil {
 			return fmt.Errorf("local diff failed: %w", err)
 		}
 		review.Stderrf(review.ColorCyan, "Reviewing local changes on %s\n", pr.HeadBranch)
 
+		// Best effort, from the origin URL: a local review never runs gh and
+		// works without a GitHub remote (the repo only keys telemetry).
+		localRepo, _ := review.RepoSlug()
+
 		return review.Run(review.RunOptions{
 			PR:             pr,
+			Repo:           localRepo,
 			ConfigPath:     configPath,
 			Output:         output,
 			DryRun:         dryRun,
@@ -110,6 +124,7 @@ var reviewCmd = &cobra.Command{
 			Version:        Version,
 			Platform: &review.LocalPlatform{
 				Branch:       pr.HeadBranch,
+				State:        store,
 				OutputFormat: output,
 			},
 		})
@@ -124,8 +139,13 @@ func init() {
 	reviewCmd.Flags().Bool("reply-only", false, "Evaluate thread replies only, skip new findings (--post only)")
 	reviewCmd.Flags().String("claude-path", "", "Path to the Claude CLI binary (overrides config claude_path)")
 	reviewCmd.Flags().StringP("base", "b", "", "Base branch for local review (auto-detected if empty)")
+	reviewCmd.Flags().String("state-dir", "", stateDirUsage)
 	reviewCmd.Flags().String("fail-on", "", "Exit non-zero when findings at or above this severity exist (critical, bug, warning, suggestion, nitpick)")
 	reviewCmd.Flags().Bool("require-clean", false, "Local review only: refuse to run when the working tree has uncommitted or untracked (non-ignored) changes; by default they are included")
 	reviewCmd.PersistentFlags().Bool("dry-run", false, "Show prompt without running Claude")
 	rootCmd.AddCommand(reviewCmd)
 }
+
+// stateDirUsage is the shared help text of --state-dir on every command that
+// reads the local review state.
+const stateDirUsage = "Directory holding the local review state as <branch>.json (overrides $CODECANARY_STATE_DIR and the default under ~/.codecanary; local reviews only)"

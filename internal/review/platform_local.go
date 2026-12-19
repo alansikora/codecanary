@@ -8,16 +8,17 @@ import (
 // LocalPlatform implements ReviewPlatform for local-only reviews (no PR).
 type LocalPlatform struct {
 	Branch        string
-	OutputFormat  string    // user-requested output format (may be empty)
-	savedFindings []Finding // original findings from state, indexed parallel to threads
-	previousTree  string    // working-tree snapshot of the previous review, "" for older state
-	previousBase  string    // merge-base the previous review diffed against
+	State         StateStore // where the state file lives; zero value = default layout
+	OutputFormat  string     // user-requested output format (may be empty)
+	savedFindings []Finding  // original findings from state, indexed parallel to threads
+	previousTree  string     // working-tree snapshot of the previous review, "" for older state
+	previousBase  string     // merge-base the previous review diffed against
 }
 
 func (l *LocalPlatform) LoadPreviousFindings() ([]ReviewThread, string, int) {
 	l.savedFindings = nil
 	l.previousTree, l.previousBase = "", ""
-	state, err := LoadLocalState(l.Branch)
+	state, err := l.State.Load(l.Branch)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not load local state: %v\n", err)
 	}
@@ -63,7 +64,7 @@ func (l *LocalPlatform) Publish(result *ReviewResult, _ *PRData, _ []ReviewThrea
 func (l *LocalPlatform) SaveState(result *ReviewResult, stillOpen []Finding, _ bool) error {
 	allFindings := combineFindings(stillOpen, result.Findings)
 
-	if err := SaveLocalState(l.Branch, &LocalState{
+	if err := l.State.Save(l.Branch, &LocalState{
 		SHA:       result.SHA,
 		Tree:      result.Tree,
 		MergeBase: result.MergeBase,
@@ -127,7 +128,7 @@ func (l *LocalPlatform) LoadRules(_ *PRData, configPath string) (*RuleSources, e
 	if err != nil {
 		return nil, err
 	}
-	return &RuleSources{Config: cfg, Root: root}, nil
+	return &RuleSources{Config: cfg, Root: root, FollowImports: true}, nil
 }
 
 // SetRunStatus is a no-op: there is no commit status locally.
