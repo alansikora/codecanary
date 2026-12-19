@@ -394,7 +394,7 @@ func (p *claudeCLIProvider) claudeSettings() map[string]any {
 		if p.execRun != nil {
 			permissions["allow"] = []string{"Bash"}
 			permissions["deny"] = slices.Concat(claudeExecReviewDenyRules(),
-				claudeExecReadDenyRules(claudeExecHiddenPaths(p.execRun.home, lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR"))),
+				claudeExecReadDenyRules(p.execRun.hidden(lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR"))),
 				claudeExecDenyRules)
 			settings["sandbox"] = claudeExecSandbox(p.execRun, lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR"), claudeExecDomains(p.exec.AllowedDomains), p.deniedEnv)
 		}
@@ -491,7 +491,7 @@ func (p *claudeCLIProvider) runExec(ctx context.Context, prompt string, opts Run
 // runs in the clone, with the environment and sandbox settings for it.
 func (p *claudeCLIProvider) inWorkspace(ws *reviewWorkspace) *claudeCLIProvider {
 	run := *p
-	run.execRun = &claudeExecWorkspace{ws: ws, home: claudeHome(p.env)}
+	run.execRun = &claudeExecWorkspace{ws: ws, home: claudeHome(p.env), source: p.workDir}
 	run.env, run.deniedEnv = claudeExecEnv(p.env, ws)
 	run.workDir = ws.Clone
 	return &run

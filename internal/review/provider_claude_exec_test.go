@@ -86,9 +86,12 @@ const wantExecSandbox = `{
   "autoAllowBashIfSandboxed": true,
   "filesystem": {
     "allowWrite": ["/scratch/tree", "/scratch/tmp"],
-    "denyRead": ["/home/u/.ssh", "/home/u/.aws", "/home/u/.gnupg", "/home/u/.config", "/home/u/.docker", "/home/u/.kube", "/home/u/.codecanary", "/home/u/Library/Keychains",
-                 "/home/u/.netrc", "/home/u/.npmrc", "/home/u/.git-credentials", "/home/u/.claude.json", "/home/u/.cargo/credentials", "/home/u/.cargo/credentials.toml",
-                 "/home/u/.claude"]
+    "denyRead": ["/home/u/.ssh", "/home/u/.aws", "/home/u/.azure", "/home/u/.gnupg", "/home/u/.config", "/home/u/.docker", "/home/u/.kube", "/home/u/.gem", "/home/u/.codecanary",
+                 "/home/u/Library/Keychains", "/home/u/Library/Application Support", "/home/u/Library/Cookies", "/home/u/Library/Safari", "/home/u/Library/Mail", "/home/u/Library/Messages",
+                 "/home/u/.netrc", "/home/u/.npmrc", "/home/u/.pypirc", "/home/u/.pgpass", "/home/u/.vault-token", "/home/u/.git-credentials", "/home/u/.claude.json",
+                 "/home/u/.bash_history", "/home/u/.zsh_history",
+                 "/home/u/.cargo/credentials", "/home/u/.cargo/credentials.toml", "/home/u/.gradle/gradle.properties", "/home/u/.m2/settings.xml",
+                 "/home/u/.claude", "/repo/root"]
   },
   "network": {
     "allowedDomains": ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org", "crates.io", "index.crates.io", "static.crates.io", "rubygems.org", "registry.example.com"],

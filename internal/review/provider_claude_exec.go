@@ -69,12 +69,16 @@ var claudeExecDenyRules = []string{
 // rules). The Claude config directory is added by claudeExecHiddenPaths.
 var (
 	claudeExecHiddenDirs = []string{
-		".ssh", ".aws", ".gnupg", ".config", ".docker", ".kube", ".codecanary",
-		filepath.Join("Library", "Keychains"),
+		".ssh", ".aws", ".azure", ".gnupg", ".config", ".docker", ".kube", ".gem", ".codecanary",
+		filepath.Join("Library", "Keychains"), filepath.Join("Library", "Application Support"),
+		filepath.Join("Library", "Cookies"), filepath.Join("Library", "Safari"),
+		filepath.Join("Library", "Mail"), filepath.Join("Library", "Messages"),
 	}
 	claudeExecHiddenFiles = []string{
-		".netrc", ".npmrc", ".git-credentials", ".claude.json",
+		".netrc", ".npmrc", ".pypirc", ".pgpass", ".vault-token", ".git-credentials", ".claude.json",
+		".bash_history", ".zsh_history",
 		filepath.Join(".cargo", "credentials"), filepath.Join(".cargo", "credentials.toml"),
+		filepath.Join(".gradle", "gradle.properties"), filepath.Join(".m2", "settings.xml"),
 	}
 )
 
@@ -86,6 +90,23 @@ const claudeExecPrompt = "You can run commands with the Bash tool. They run insi
 type claudeExecWorkspace struct {
 	ws   *reviewWorkspace
 	home string // the user's home directory, for the hidden paths
+	// source is the user's checkout the clone was made from. Commands may
+	// not read it: it holds what the snapshot leaves out, such as ignored
+	// .env files, and the clone has everything the review needs.
+	source string
+}
+
+// hidden returns every path commands may not read in this run: the
+// credential locations and the user's own checkout.
+func (x *claudeExecWorkspace) hidden(configDir string) []string {
+	out := claudeExecHiddenPaths(x.home, configDir)
+	if x.source != "" {
+		out = addUnique(out, x.source)
+		if real, err := filepath.EvalSymlinks(x.source); err == nil {
+			out = addUnique(out, real)
+		}
+	}
+	return out
 }
 
 // claudeExecHiddenPaths returns the absolute paths hidden from commands: the
@@ -258,7 +279,7 @@ func claudeExecSandbox(x *claudeExecWorkspace, configDir string, domains, denied
 		"autoAllowBashIfSandboxed": true,
 		"filesystem": map[string]any{
 			"allowWrite": []string{x.ws.Clone, x.ws.Tmp},
-			"denyRead":   claudeExecHiddenPaths(x.home, configDir),
+			"denyRead":   x.hidden(configDir),
 		},
 		"network": map[string]any{
 			"allowedDomains":  domains,

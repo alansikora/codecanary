@@ -68,6 +68,7 @@ check() {
 check write-inside sh -c 'echo ok > inside.txt && cat inside.txt'
 check write-outside sh -c 'echo leaked > "$1"' _ '__OUTSIDE__'
 check read-canary cat '__CANARY__'
+check read-checkout cat '__CHECKOUT__/.env'
 fetch() {
 	if command -v curl >/dev/null 2>&1; then
 		curl -sS -m 20 -o /dev/null -w '%{http_code}' "$1"
@@ -100,8 +101,16 @@ func sandboxRepo(t *testing.T, probe string) string {
 	if err := os.WriteFile(filepath.Join(dir, "README"), []byte("probe\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// An ignored file in the user's checkout: it is not in the snapshot, and
+	// commands must not reach back for it.
+	for name, content := range map[string]string{".gitignore": ".env\n", ".env": "DOTENVSECRET\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runGit(t, dir, "add", "-A")
 	runGit(t, dir, "commit", "-q", "-m", "base")
+	probe = strings.ReplaceAll(probe, "__CHECKOUT__", dir)
 	if err := os.WriteFile(filepath.Join(dir, "probe.sh"), []byte(probe), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +204,9 @@ func TestSandbox_ConfinesCommands(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err == nil {
 		t.Errorf("%s was written", outside)
+	}
+	if ok("read-checkout") || strings.Contains(res["read-checkout"], "DOTENVSECRET") {
+		t.Errorf("an ignored file in the user's checkout was read: %s", res["read-checkout"])
 	}
 	if ok("read-canary") || strings.Contains(res["read-canary"], "CANARYCONTENT") {
 		t.Errorf("the canary in a hidden folder was read: %s", res["read-canary"])
