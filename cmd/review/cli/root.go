@@ -21,9 +21,10 @@ var rootCmd = &cobra.Command{
 	Short: "AI-powered code review for GitHub pull requests",
 	Long:  "Catch bugs, security issues, and quality problems before they land in main.",
 	PersistentPostRun: func(cmd *cobra.Command, args []string) {
-		// Skip the notice for the upgrade command itself; checkForUpdate
-		// already skips CI.
-		if cmd.Name() == "upgrade" {
+		// Skip the notice for the upgrade command itself, and for offline
+		// commands (the check may refresh its cache over the network);
+		// checkForUpdate already skips CI.
+		if cmd.Name() == "upgrade" || cmd.Annotations[offlineAnnotation] == "true" {
 			return
 		}
 
@@ -49,6 +50,20 @@ func checkForUpdate() (latest string, hasUpdate bool) {
 	}
 	return checkLatestVersion(Version)
 }
+
+// offlineAnnotation marks a command that must not reach the network, not
+// even for the background update check.
+const offlineAnnotation = "offline"
+
+// ExitError carries the exit status a command asks for; any other error
+// exits 1.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string { return e.Err.Error() }
+func (e *ExitError) Unwrap() error { return e.Err }
 
 func Execute() error {
 	rootCmd.Version = DisplayVersion()

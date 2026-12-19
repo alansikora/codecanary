@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 
 	"github.com/alansikora/codecanary/cmd/review/cli"
@@ -14,6 +15,10 @@ func main() {
 	err := cli.Execute()
 	telemetry.Wait()
 	if err != nil {
+		var exit *cli.ExitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.Code)
+		}
 		os.Exit(1)
 	}
 }
