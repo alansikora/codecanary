@@ -79,6 +79,8 @@ This runs the same provider and key selection, then:
 
 Once merged, CodeCanary reviews every PR on open and push. Draft PRs are skipped by default.
 
+**Public repositories need one more step.** GitHub restricts `pull_request_target` on public repositories by default, and the workflow runs on that event. In the repository's **Settings → Actions → Policies**, add an active policy for `.github/workflows/codecanary.yml` that allows the `pull_request_target` and `pull_request_review_comment` events. Without it every run ends in a startup failure, no review is posted, and a required `CodeCanary / review` status never arrives. A failed start cannot be re-run: reopen the pull request or push to it once the policy is in place.
+
 The app holds `contents: write` so the optional fix job can push, but a review never gets that: it runs with an app token limited to `contents: read`, pull requests and commit statuses, so nothing in a PR can make the review push code. Two other tokens can write contents, and neither is ever held by the reviewing model: the fix job's, and the one a later step uses to resolve the threads the review settled (GitHub requires `contents: write` for that). See [what the app token can do](docs/configuration.md#what-the-app-token-can-do).
 
 **Keeping the workflow current.** The workflow file is yours to customize, so it doesn't update itself. Its `# codecanary-workflow: v<N>` line records which template it came from; when a newer template ships, the bot adds a one-line note to its reviews. Re-run `codecanary setup github` (it asks before overwriting) or copy the changes from [the template](internal/setup/codecanary.yml), keeping the marker line. The same kind of note appears when the workflow pins an old `codecanary_version`.

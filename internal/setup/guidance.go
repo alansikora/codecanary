@@ -36,5 +36,18 @@ func GitHubPermissionsGuidance() string {
   id-token: write        — OIDC token for secure authentication`
 }
 
+// PublicRepoPolicyGuidance returns the extra step a public repository needs
+// before the workflow can start: GitHub does not run pull_request_target
+// workflows there until an Actions policy allows the event.
+func PublicRepoPolicyGuidance() string {
+	return `If this repository is public, allow the workflow's triggers first:
+  GitHub restricts pull_request_target on public repositories by default.
+  In the repository's Settings → Actions → Policies, add an active policy for
+  .github/workflows/codecanary.yml that allows the pull_request_target and
+  pull_request_review_comment events. Until then every run ends in a startup
+  failure and no review is posted. Reopen a pull request (or push to it)
+  afterwards to start its review.`
+}
+
 // telemetryOptOutMessage is the message shown on first run to inform about telemetry.
 const telemetryOptOutMessage = "\nAnonymous telemetry is on. Opt out: CODECANARY_NO_TELEMETRY=1\n"
