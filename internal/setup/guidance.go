@@ -49,5 +49,19 @@ func PublicRepoPolicyGuidance() string {
   afterwards to start its review.`
 }
 
+// LocalExecGuidance returns the note the local setup prints for the claude
+// provider about claude_review_exec: it exists, is off by default, and is
+// for local reviews only, from the personal config at configPath or a file
+// passed with -c.
+func LocalExecGuidance(configPath string) string {
+	return `Optional: claude_review_exec lets the reviewer run commands (a test, a
+  short script) to prove a finding, inside Claude Code's sandbox, in a
+  throwaway clone of your change. It is off by default and works on local
+  reviews only, from a config you trust: ` + configPath + `
+  or a file you pass with -c (never in the GitHub Action). Turn it on only
+  for repositories whose authors you trust; first read
+  https://github.com/alansikora/codecanary/blob/main/docs/configuration.md#running-commands-in-a-local-review`
+}
+
 // telemetryOptOutMessage is the message shown on first run to inform about telemetry.
 const telemetryOptOutMessage = "\nAnonymous telemetry is on. Opt out: CODECANARY_NO_TELEMETRY=1\n"

@@ -463,7 +463,7 @@ func (c *ReviewConfig) Validate() error {
 			if c.ClaudeReviewTools != "" && claudeToolUseConflictingArgs[name] {
 				return fmt.Errorf("claude_args: %q cannot be combined with claude_review_tools — codecanary generates the permission settings that confine the reviewer's file access", arg)
 			}
-			if c.ExecEnabled() && claudeToolUseConflictingArgs[name] {
+			if c.ExecEnabled() && (claudeToolUseConflictingArgs[name] || name == "--append-system-prompt" || name == "--append-system-prompt-file") {
 				return fmt.Errorf("claude_args: %q cannot be combined with claude_review_exec — codecanary generates the sandbox and permission settings that confine the commands the reviewer runs", arg)
 			}
 		}
