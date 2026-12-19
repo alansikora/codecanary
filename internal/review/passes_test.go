@@ -708,3 +708,66 @@ func TestCoverageSymlinkAndSymlinkedParent(t *testing.T) {
 		t.Errorf("coverage JSON = %s, want %s", got, want)
 	}
 }
+
+// Blocks with no ---/+++ lines (a pure rename, a mode-only change, an empty
+// new file) are packed under their own path, so across several passes every
+// block of the change is in exactly one pass prompt. A path with two blocks
+// (the branch's diff and the working tree's) keeps both.
+func TestPlanPassesKeepsHeaderlessBlocks(t *testing.T) {
+	rename := "diff --git a/old name.go b/new name.go\nsimilarity index 100%\nrename from old name.go\nrename to new name.go\n"
+	mode := "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"
+	empty := "diff --git a/empty.txt b/empty.txt\nnew file mode 100644\nindex 0000000..e69de29\n"
+	src := passSource(smallFiles())
+	worktree := strings.Replace(newFileDiff("pkg0/f0.go", "value 0\n"), "new file mode 100644\n--- /dev/null\n+++ b/pkg0/f0.go\n@@ -0,0 +1,1 @@\n+value 0", "--- a/pkg0/f0.go\n+++ b/pkg0/f0.go\n@@ -1 +1 @@\n-value 0\n+value zero", 1)
+	src.Diff += rename + mode + empty + worktree
+	src.Files = FilesFromDiff(src.Diff)
+	if slices.Contains(src.Files, "run.sh") || slices.Contains(src.Files, "new name.go") || slices.Contains(src.Files, "empty.txt") {
+		t.Fatalf("FilesFromDiff = %v: the test assumes it lists no header-less block", src.Files)
+	}
+	src.Files = append(src.Files, "run.sh") // listed, as a PR's file list would
+
+	passes := planPasses(src, 250, 1<<20)
+	if len(passes) < 3 {
+		t.Fatalf("passes = %d, want several", len(passes))
+	}
+	_, blocks := splitDiffBlocks(src.Diff)
+	for _, b := range blocks {
+		n := 0
+		for _, p := range passes {
+			n += strings.Count(p.Prompt, b)
+		}
+		if n != 1 {
+			t.Errorf("block %q is in %d pass prompts, want 1", strings.SplitN(b, "\n", 2)[0], n)
+		}
+	}
+	for _, p := range passes {
+		if slices.Contains(p.Files, "run.sh") != strings.Contains(p.Diff, mode) {
+			t.Errorf("pass files %v and its diff disagree on run.sh", p.Files)
+		}
+		for _, f := range p.Files {
+			if f == "new name.go" || f == "empty.txt" {
+				t.Errorf("pass lists %s, which the change's file list does not", f)
+			}
+		}
+	}
+}
+
+// passBlockPath falls back to the header only for a block with no ---/+++
+// lines; diffBlockPath (and so capDiff, a PR review's trim) is unchanged.
+func TestPassBlockPath(t *testing.T) {
+	for block, want := range map[string]string{
+		newFileDiff("a b/c.go", "x\n"): "a b/c.go",
+		"diff --git a/x.go b/x.go\ndeleted file mode 100644\n--- a/x.go\n+++ /dev/null\n": "x.go",
+		"diff --git a/old.go b/new.go\nrename from old.go\nrename to new.go\n":            "new.go",
+		"diff --git a/a.go b/b.go\ncopy from a.go\ncopy to b.go\n":                        "b.go",
+		"diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n":                "run.sh",
+		"diff --git a/x b/y b/x b/y\nnew file mode 100644\n":                              "x b/y",
+	} {
+		if got := passBlockPath(block); got != want {
+			t.Errorf("passBlockPath(%q) = %q, want %q", block, got, want)
+		}
+	}
+	if got := diffBlockPath("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"); got != "" {
+		t.Errorf("diffBlockPath of a header-less block = %q, want \"\" (unchanged for capDiff)", got)
+	}
+}

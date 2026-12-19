@@ -72,12 +72,39 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 		return nil
 	}
 
+	// A path's diff is every block for it (a local review appends the
+	// working tree's diff to the branch's), in diff order. A block whose path
+	// is not a listed file (a pure rename, a mode change, an empty new file:
+	// FilesFromDiff lists none of them) is still packed into a pass, as its
+	// own diff-only unit, so every block is shown exactly once.
 	_, blocks := splitDiffBlocks(src.Diff)
 	blockOf := make(map[string]string, len(blocks))
 	for _, b := range blocks {
-		blockOf[diffBlockPath(b)] = b
+		blockOf[passBlockPath(b)] += b
 	}
 	files := slices.Sorted(slices.Values(src.Files))
+	listed := make(map[string]bool, len(files))
+	for _, f := range files {
+		listed[f] = true
+	}
+	units := slices.Clone(files)
+	for path := range blockOf {
+		if !listed[path] {
+			units = append(units, path)
+		}
+	}
+	slices.Sort(units)
+	units = slices.Compact(units)
+	// listedOnly returns the listed files of a group of units.
+	listedOnly := func(group []string) []string {
+		var out []string
+		for _, u := range group {
+			if listed[u] {
+				out = append(out, u)
+			}
+		}
+		return out
+	}
 
 	var passes []reviewPass
 	var cur []string
@@ -86,7 +113,7 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 		if len(cur) == 0 {
 			return
 		}
-		p := reviewPass{Files: cur, Contents: make(map[string]string)}
+		p := reviewPass{Files: listedOnly(cur), Contents: make(map[string]string)}
 		var diff strings.Builder
 		for _, f := range cur {
 			diff.WriteString(blockOf[f])
@@ -98,13 +125,15 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 		passes = append(passes, p)
 		cur, curDiff, curContents = nil, 0, 0
 	}
-	for _, f := range files {
+	for _, f := range units {
 		d, c := len(blockOf[f]), len(src.Contents[f])
 		if d > maxDiff || c > maxTotal {
 			flush()
-			p := reviewPass{Files: []string{f}, Contents: make(map[string]string)}
-			p.Diff, p.Truncated = capDiff(blockOf[f], maxDiff)
-			if len(p.Truncated) > 0 {
+			p := reviewPass{Files: listedOnly([]string{f}), Contents: make(map[string]string)}
+			var cut []string
+			p.Diff, cut = capDiff(blockOf[f], maxDiff)
+			if len(cut) > 0 {
+				p.Truncated = []string{f}
 				Stderrf(ansiYellow, "Diff of %s is %d bytes, over max_diff_size (%d) on its own — trimmed it, so it is reviewed partially\n", f, d, maxDiff)
 			}
 			if c > maxTotal {
@@ -149,6 +178,41 @@ func planNote(passes []reviewPass, maxDiff, maxTotal int) string {
 		return fmt.Sprintf("Change is over max_diff_size (%d) or max_total_size (%d) and cannot be split — reviewing it in one prompt\n", maxDiff, maxTotal)
 	}
 	return fmt.Sprintf("Change is over max_diff_size (%d) or max_total_size (%d) — reviewing it in %d passes\n", maxDiff, maxTotal, len(passes))
+}
+
+// passBlockPath returns the path a diff block is packed under: diffBlockPath,
+// or, for a block with no ---/+++ lines (a pure rename or copy, a mode-only
+// change, an empty new or deleted file), the new path from its "rename to" /
+// "copy to" line or its "diff --git a/x b/y" header. capDiff keeps
+// diffBlockPath as it is, so a PR review is unchanged.
+func passBlockPath(block string) string {
+	if p := diffBlockPath(block); p != "" {
+		return p
+	}
+	lines := strings.Split(block, "\n")
+	for _, line := range lines[1:] {
+		line = strings.TrimRight(line, "\r")
+		for _, prefix := range []string{"rename to ", "copy to "} {
+			if p, ok := strings.CutPrefix(line, prefix); ok {
+				return p
+			}
+		}
+	}
+	header, ok := strings.CutPrefix(strings.TrimRight(lines[0], "\r"), "diff --git ")
+	if !ok {
+		return ""
+	}
+	// "a/P b/P": the same path on both sides, which may itself contain " b/".
+	if n := len(header); n%2 == 1 {
+		a, b := header[:n/2], header[n/2+1:]
+		if header[n/2] == ' ' && strings.HasPrefix(a, "a/") && strings.HasPrefix(b, "b/") && a[2:] == b[2:] {
+			return b[2:]
+		}
+	}
+	if i := strings.LastIndex(header, " b/"); i >= 0 {
+		return header[i+3:]
+	}
+	return ""
 }
 
 // otherFiles returns the files of all that are not in mine, in order.
