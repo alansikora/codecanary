@@ -36,13 +36,13 @@ const fixNoticeTitle = "## \U0001F425 CodeCanary fix"
 // as the review bot, whose own replies triage otherwise ignores; the marker
 // makes triage read them as the author's answer (isAuthorReply), and lets the
 // workflow run reply evaluation for them.
-const fixReplyMarker = "<!-- codecanary:fix-reply -->"
+const fixReplyMarker = markerPrefix + "fix-reply" + reviewMarkerSuffix
 
 // fixLeftOpenMarkerPrefix tags the fix's replies on findings it left open,
 // followed by the head SHA the fix ran on. Unlike fixReplyMarker it makes
 // triage read nothing and triggers no run: the finding waits for the author.
 // The SHA keeps a re-run on the same head from replying twice.
-const fixLeftOpenMarkerPrefix = "<!-- codecanary:fix-left-open "
+const fixLeftOpenMarkerPrefix = markerPrefix + "fix-left-open "
 
 // maxFixReplyReason caps a refutation posted as a thread reply.
 const maxFixReplyReason = 1500

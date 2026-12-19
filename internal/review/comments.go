@@ -64,6 +64,10 @@ type PRReviewComment struct {
 	CommitID     string `json:"commit_id"`
 	CreatedAt    string `json:"created_at"`
 	HTMLURL      string `json:"html_url"`
+	// InReplyToID is the id of the thread's first comment on a reply, and
+	// 0 on that first comment.
+	InReplyToID    int64  `json:"in_reply_to_id"`
+	PullRequestURL string `json:"pull_request_url"`
 }
 
 // PRFinding is a Finding augmented with the GitHub comment context it was
