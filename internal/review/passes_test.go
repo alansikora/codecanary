@@ -741,6 +741,9 @@ func TestPlanPassesKeepsHeaderlessBlocks(t *testing.T) {
 		}
 	}
 	for _, p := range passes {
+		if len(p.Files) == 0 {
+			t.Errorf("a pass has no listed file; its diff:\n%s", p.Diff)
+		}
 		if slices.Contains(p.Files, "run.sh") != strings.Contains(p.Diff, mode) {
 			t.Errorf("pass files %v and its diff disagree on run.sh", p.Files)
 		}

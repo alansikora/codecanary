@@ -75,8 +75,10 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 	// A path's diff is every block for it (a local review appends the
 	// working tree's diff to the branch's), in diff order. A block whose path
 	// is not a listed file (a pure rename, a mode change, an empty new file:
-	// FilesFromDiff lists none of them) is still packed into a pass, as its
-	// own diff-only unit, so every block is shown exactly once.
+	// FilesFromDiff lists none of them) is a few header lines: it rides with
+	// the next pass that has a listed file (the last one, at the end), so
+	// every block is shown exactly once and no pass is sent with an empty
+	// file list.
 	_, blocks := splitDiffBlocks(src.Diff)
 	blockOf := make(map[string]string, len(blocks))
 	for _, b := range blocks {
@@ -95,25 +97,15 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 	}
 	slices.Sort(units)
 	units = slices.Compact(units)
-	// listedOnly returns the listed files of a group of units.
-	listedOnly := func(group []string) []string {
-		var out []string
-		for _, u := range group {
-			if listed[u] {
-				out = append(out, u)
-			}
-		}
-		return out
-	}
-
 	var passes []reviewPass
 	var cur []string
+	var riding string // header-less blocks waiting for a pass with a listed file
 	curDiff, curContents := 0, 0
 	flush := func() {
 		if len(cur) == 0 {
 			return
 		}
-		p := reviewPass{Files: listedOnly(cur), Contents: make(map[string]string)}
+		p := reviewPass{Files: cur, Contents: make(map[string]string)}
 		var diff strings.Builder
 		for _, f := range cur {
 			diff.WriteString(blockOf[f])
@@ -121,15 +113,20 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 				p.Contents[f] = c
 			}
 		}
-		p.Diff = diff.String()
+		p.Diff = diff.String() + riding
+		riding = ""
 		passes = append(passes, p)
 		cur, curDiff, curContents = nil, 0, 0
 	}
 	for _, f := range units {
+		if !listed[f] {
+			riding += blockOf[f]
+			continue
+		}
 		d, c := len(blockOf[f]), len(src.Contents[f])
 		if d > maxDiff || c > maxTotal {
 			flush()
-			p := reviewPass{Files: listedOnly([]string{f}), Contents: make(map[string]string)}
+			p := reviewPass{Files: []string{f}, Contents: make(map[string]string)}
 			var cut []string
 			p.Diff, cut = capDiff(blockOf[f], maxDiff)
 			if len(cut) > 0 {
@@ -142,6 +139,8 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 			} else if content, ok := src.Contents[f]; ok {
 				p.Contents[f] = content
 			}
+			p.Diff += riding
+			riding = ""
 			passes = append(passes, p)
 			continue
 		}
@@ -153,6 +152,13 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 		curContents += c
 	}
 	flush()
+	if riding != "" {
+		if len(passes) == 0 {
+			// Nothing but header-less blocks: one pass shows them.
+			passes = append(passes, reviewPass{Contents: make(map[string]string)})
+		}
+		passes[len(passes)-1].Diff += riding
+	}
 
 	for i := range passes {
 		p := &passes[i]
