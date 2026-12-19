@@ -50,8 +50,13 @@ type ReviewConfig struct {
 	// callers still match?) without writing, executing or reaching the network.
 	// Triage stays single-shot regardless — only the review-model invocation
 	// gets tools.
-	ClaudeReviewTools string            `yaml:"claude_review_tools"`
-	Evaluation        *EvaluationConfig `yaml:"evaluation"`
+	ClaudeReviewTools string `yaml:"claude_review_tools"`
+	// ClaudeReviewExec lets the local reviewer run commands (claude provider
+	// only), inside Claude Code's sandbox, in a throwaway clone of the tree
+	// under review. Off by default, and honoured only on a local review from
+	// a config the caller trusts; see ClaudeExecConfig.
+	ClaudeReviewExec *ClaudeExecConfig `yaml:"claude_review_exec"`
+	Evaluation       *EvaluationConfig `yaml:"evaluation"`
 	// ReviewOn picks which pull request events review in GitHub mode: "push"
 	// (the default, also "") reviews every push; "ready" reviews when the PR
 	// opens, reopens or turns ready for review, and skips pushes to a PR that
@@ -77,6 +82,63 @@ type ReviewConfig struct {
 	// author's reply (dismissed, acknowledged, rebutted) instead of keeping
 	// it open, and answers a reply it does not accept once.
 	ResolveAcceptedReplies bool `yaml:"resolve_accepted_replies"`
+}
+
+// ClaudeExecConfig is the `claude_review_exec:` block of config.yml. With
+// Enabled the reviewer gets Bash next to Read, Grep and Glob, so it can prove
+// a finding by running the code. The claude provider runs it in a throwaway
+// clone of the reviewed tree, under a sandbox it generates for every run
+// (see provider_claude_exec.go); where that sandbox can't start, the review
+// fails. It is never honoured from an auto-discovered repository config
+// (dropUntrustedKeys), under --post or the GitHub Action (GithubPlatform's
+// LoadRules) or in the fix job (RunFix): see dropExec.
+type ClaudeExecConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// AllowedDomains extends the built-in package registry allowlist the
+	// sandbox lets commands reach (claudeExecRegistries). Each entry is a
+	// host, or *.host for its subdomains.
+	AllowedDomains []string `yaml:"allowed_domains"`
+}
+
+// ExecEnabled reports whether claude_review_exec is on.
+func (c *ReviewConfig) ExecEnabled() bool {
+	return c != nil && c.ClaudeReviewExec.On()
+}
+
+// On reports whether e is set and enabled.
+func (e *ClaudeExecConfig) On() bool {
+	return e != nil && e.Enabled
+}
+
+// dropExec turns claude_review_exec off, saying why, when it is on. The
+// GitHub platform and the fix job call it: neither ever runs commands,
+// whatever the config says.
+func (c *ReviewConfig) dropExec(where string) {
+	if !c.ExecEnabled() {
+		return
+	}
+	c.ClaudeReviewExec = nil
+	Stderrf(ansiYellow, "Warning: claude_review_exec ignored — %s never runs commands; it is for local reviews only.\n", where)
+}
+
+// validClaudeExecDomain matches a sandbox allowlist entry: a host name, or
+// *. followed by one. The sandbox takes nothing else (no scheme, port, path
+// or other wildcard).
+var validClaudeExecDomain = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// validateExec checks claude_review_exec. Its allowed_domains are checked
+// even while it is off, so a typo surfaces before someone turns it on.
+func (c *ReviewConfig) validateExec() error {
+	e := c.ClaudeReviewExec
+	if e == nil {
+		return nil
+	}
+	for _, d := range e.AllowedDomains {
+		if !validClaudeExecDomain.MatchString(d) {
+			return fmt.Errorf("claude_review_exec.allowed_domains: %q is not a host name; use a host such as registry.example.com, or *.example.com for its subdomains", d)
+		}
+	}
+	return nil
 }
 
 // FixConfig is the `fix:` block of config.yml. See docs/review-flow.md
@@ -184,6 +246,16 @@ type ModelConfig struct {
 	// the repository root, under the provider's confinement (see
 	// FixCapability). Set only by RunFix, on a provider with a Fix capability.
 	EditFiles bool
+	// ClaudeReviewExec, when on, lets the review model run commands under the
+	// claude provider's sandbox, in a throwaway clone of WorkspaceTree. Set
+	// only on the review provider (not triage, never the fix). See
+	// ReviewConfig.ClaudeReviewExec.
+	ClaudeReviewExec *ClaudeExecConfig
+	// WorkspaceTree is the git tree object of the change under review, when
+	// the platform reviews a working-tree snapshot (local reviews); empty
+	// otherwise. A provider that runs the reviewer in a copy of the change
+	// checks out this tree.
+	WorkspaceTree string
 	// Effort is the model's reasoning effort (the Claude CLI's --effort,
 	// Codex's model_reasoning_effort); empty leaves the provider default.
 	Effort string
@@ -391,6 +463,9 @@ func (c *ReviewConfig) Validate() error {
 			if c.ClaudeReviewTools != "" && claudeToolUseConflictingArgs[name] {
 				return fmt.Errorf("claude_args: %q cannot be combined with claude_review_tools — codecanary generates the permission settings that confine the reviewer's file access", arg)
 			}
+			if c.ExecEnabled() && claudeToolUseConflictingArgs[name] {
+				return fmt.Errorf("claude_args: %q cannot be combined with claude_review_exec — codecanary generates the sandbox and permission settings that confine the commands the reviewer runs", arg)
+			}
 		}
 		if err := validateClaudeReviewTools(c.ClaudeReviewTools); err != nil {
 			return err
@@ -401,6 +476,12 @@ func (c *ReviewConfig) Validate() error {
 	}
 	if c.ClaudeReviewTools != "" && c.Provider != "claude" {
 		Stderrf(ansiYellow, "Warning: claude_review_tools is ignored for provider %q (claude provider only)\n", c.Provider)
+	}
+	if err := c.validateExec(); err != nil {
+		return err
+	}
+	if c.ExecEnabled() && c.Provider != "claude" {
+		Stderrf(ansiYellow, "Warning: claude_review_exec is ignored for provider %q (claude provider only)\n", c.Provider)
 	}
 	if err := c.validateFix(); err != nil {
 		return err
@@ -852,6 +933,12 @@ func (c *ReviewConfig) dropUntrustedKeys(path string) {
 	}
 	if len(dropped) > 0 {
 		Stderrf(ansiYellow, "Warning: ignoring %s from the repository config %s; pass -c %s to trust it in full\n", strings.Join(dropped, ", "), path, path)
+	}
+	// claude_review_exec gets its own warning, which says why: a cloned
+	// repository could otherwise turn on running commands for its own review.
+	if c.ExecEnabled() {
+		c.ClaudeReviewExec = nil
+		Stderrf(ansiYellow, "Warning: ignoring claude_review_exec from the repository config %s: it lets the reviewer run commands, so it is honoured only from a config you trust (passed with -c, or your personal config for the repository); pass -c %s to trust it\n", path, path)
 	}
 }
 

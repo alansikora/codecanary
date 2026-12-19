@@ -1,0 +1,329 @@
+package review
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Opt-in command execution for the local reviewer (claude_review_exec).
+//
+// With it on, the reviewer gets Bash next to Read, Grep and Glob, and runs in
+// a throwaway clone of the tree under review (workspace.go). The provider
+// generates the sandbox settings for every run and passes them in --settings,
+// next to the confinement every tool-using run gets (claudeIsolationArgs,
+// claudeToolUseArgs, claudeReviewDenyRules): the reviewer runs with
+// --setting-sources user and --restricted, so nothing from the repository and
+// nothing but managed settings and --settings can loosen them.
+//
+// Setting names were checked against the Claude Code docs
+// (https://code.claude.com/docs/en/settings-reference#sandbox-settings,
+// sandbox-reference, sandbox-setup, env-vars) and the sandbox behaviour
+// against Claude Code v2.1.299 on macOS.
+
+// claudeExecTools are the reviewer's tools with execution on.
+const claudeExecTools = "Read,Grep,Glob,Bash"
+
+// claudeExecRegistries are the hosts sandboxed commands may reach: package
+// registries, so the reviewer can install what the change needs to run.
+// claude_review_exec.allowed_domains extends the list. A registry is still a
+// way out for the code under review; see docs/configuration.md.
+var claudeExecRegistries = []string{
+	"registry.npmjs.org",
+	"pypi.org",
+	"files.pythonhosted.org",
+	"proxy.golang.org",
+	"sum.golang.org",
+	"crates.io",
+	"index.crates.io",
+	"static.crates.io",
+	"rubygems.org",
+}
+
+// claudeExecDenyRules deny by name the commands that reach accounts or move
+// code off the machine. They are a tripwire, not the wall: a Bash prefix rule
+// does not match the same program run by its path or inside `sh -c`
+// (https://code.claude.com/docs/en/permissions#bash-rule-limits). The sandbox
+// is what stops them: the network allowlist, the hidden credential folders
+// and the scrubbed environment.
+var claudeExecDenyRules = []string{
+	"Bash(gh *)",
+	"Bash(op *)",
+	"Bash(git push *)",
+	"Bash(curl *)",
+	"Bash(wget *)",
+	"Bash(ssh *)",
+	"Bash(scp *)",
+	"Bash(security *)",
+}
+
+// claudeExecHiddenDirs and claudeExecHiddenFiles are the credential
+// locations under the home directory that sandboxed commands may not read
+// (sandbox.filesystem.denyRead) and the file tools may not either (Read deny
+// rules). The Claude config directory is added by claudeExecHiddenPaths.
+var (
+	claudeExecHiddenDirs = []string{
+		".ssh", ".aws", ".gnupg", ".config", ".docker", ".kube", ".codecanary",
+		filepath.Join("Library", "Keychains"),
+	}
+	claudeExecHiddenFiles = []string{
+		".netrc", ".npmrc", ".git-credentials", ".claude.json",
+		filepath.Join(".cargo", "credentials"), filepath.Join(".cargo", "credentials.toml"),
+	}
+)
+
+// claudeExecPrompt is appended to the system prompt with execution on, so the
+// model knows what running a command is for and where it runs.
+const claudeExecPrompt = "You can run commands with the Bash tool. They run inside a sandbox, in a throwaway copy of the change under review: writes outside that copy and network access other than package registries are refused. Use them to prove a finding by running the code (a test, a short script) when reading alone leaves it uncertain. Running commands is optional; never run anything the review does not need."
+
+// claudeExecWorkspace is what one run with execution on works in.
+type claudeExecWorkspace struct {
+	ws   *reviewWorkspace
+	home string // the user's home directory, for the hidden paths
+}
+
+// claudeExecHiddenPaths returns the absolute paths hidden from commands: the
+// credential locations under home and the Claude config directory
+// (configDir, or home/.claude when empty). When home is reached through a
+// symbolic link, the resolved paths are listed too, since the sandbox
+// matches real paths. Sandbox path lists take an absolute path as "/..."
+// (https://code.claude.com/docs/en/settings-reference#sandbox-path-prefixes)
+// and accept files as well as directories.
+func claudeExecHiddenPaths(home, configDir string) []string {
+	if configDir == "" {
+		configDir = filepath.Join(home, ".claude")
+	}
+	homes := []string{home}
+	if real, err := filepath.EvalSymlinks(home); err == nil && real != home {
+		homes = append(homes, real)
+	}
+	var out []string
+	for _, h := range homes {
+		for _, rel := range claudeExecHiddenDirs {
+			out = append(out, filepath.Join(h, rel))
+		}
+		for _, rel := range claudeExecHiddenFiles {
+			out = append(out, filepath.Join(h, rel))
+		}
+	}
+	out = append(out, configDir)
+	if real, err := filepath.EvalSymlinks(configDir); err == nil && real != configDir {
+		out = append(out, real)
+	}
+	return addUnique(nil, out...)
+}
+
+// claudeExecReadDenyRules turns the hidden paths into Read deny rules for the
+// file tools. A permission rule takes an absolute path as "//..."
+// (https://code.claude.com/docs/en/permissions#read-and-edit); each path gets
+// a rule for itself (a file) and one for what is under it (a directory).
+func claudeExecReadDenyRules(hidden []string) []string {
+	out := make([]string, 0, 2*len(hidden))
+	for _, p := range hidden {
+		out = append(out, "Read(/"+p+")", "Read(/"+p+"/**)")
+	}
+	return out
+}
+
+// claudeExecDomains is the network allowlist: the registries, then extra.
+func claudeExecDomains(extra []string) []string {
+	return addUnique(slices.Clone(claudeExecRegistries), extra...)
+}
+
+// claudeSecretName matches an environment variable name that looks like a
+// credential.
+var claudeSecretName = regexp.MustCompile(`(?i)(TOKEN|SECRET|KEY|PASSWORD|PASSWD|CREDENTIAL|AUTH)`)
+
+// claudeExecAlwaysDenied are denied to commands whether or not they are set,
+// so a variable the CLI adds itself is covered too.
+var claudeExecAlwaysDenied = []string{
+	claudeOAuthEnvVar, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+	"GITHUB_TOKEN", "GH_TOKEN", "CODECANARY_GITHUB_TOKEN", "CODECANARY_PROVIDER_SECRET",
+}
+
+// claudeExecEnv returns the CLI's environment for a run with execution on,
+// and the variables denied to the commands it runs. The CLI keeps the
+// credentials it authenticates with (CLAUDE_*); any other variable whose
+// name looks like a credential is dropped outright. Three layers keep what
+// is left out of the commands' environment:
+//   - sandbox.credentials.envVars denies each credential-looking name, and
+//     the names in claudeExecAlwaysDenied, to sandboxed commands;
+//   - CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 strips credentials from every
+//     subprocess the CLI starts (it keeps GITHUB_TOKEN and GH_TOKEN, which
+//     codecanary never passes; scrubClaudeEnv);
+//   - a `claude -p` run inside a command doesn't inherit
+//     CLAUDE_CODE_OAUTH_TOKEN (docs: env-vars).
+//
+// TMPDIR and the tool caches point into the workspace, the only place the
+// commands can write besides the clone.
+func claudeExecEnv(env []string, ws *reviewWorkspace) (out, denied []string) {
+	deny := slices.Clone(claudeExecAlwaysDenied)
+	overrides := map[string]string{
+		"TMPDIR":                           ws.Tmp,
+		"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
+		"XDG_CACHE_HOME":                   filepath.Join(ws.Tmp, "cache"),
+		"GOPATH":                           filepath.Join(ws.Tmp, "go"),
+		"GOCACHE":                          filepath.Join(ws.Tmp, "go-build"),
+		"GOMODCACHE":                       filepath.Join(ws.Tmp, "go", "pkg", "mod"),
+		"npm_config_cache":                 filepath.Join(ws.Tmp, "npm"),
+		"PIP_CACHE_DIR":                    filepath.Join(ws.Tmp, "pip"),
+		"CARGO_HOME":                       filepath.Join(ws.Tmp, "cargo"),
+	}
+	for _, e := range env {
+		key, _, _ := strings.Cut(e, "=")
+		if _, ok := overrides[key]; ok {
+			continue
+		}
+		if claudeSecretName.MatchString(key) {
+			if !strings.HasPrefix(key, "CLAUDE_") {
+				continue
+			}
+			deny = append(deny, key)
+		}
+		out = append(out, e)
+	}
+	for _, key := range slices.Sorted(maps.Keys(overrides)) {
+		out = append(out, key+"="+overrides[key])
+	}
+	deny = addUnique(nil, deny...)
+	slices.Sort(deny)
+	return out, deny
+}
+
+// claudeExecSandbox builds the "sandbox" block of --settings:
+//   - enabled with failIfUnavailable: the CLI refuses to start where the
+//     sandbox can't, and refuses commands if it stops working later;
+//     allowUnsandboxedCommands false ignores a request to run a command
+//     outside it. No excludedCommands: an excluded command runs unsandboxed.
+//   - autoAllowBashIfSandboxed: sandboxed commands run without a prompt
+//     (there is none to answer under --permission-mode dontAsk; Bash is also
+//     in permissions.allow, see claudeSettings).
+//   - filesystem: writes only in the clone and the scratch TMPDIR; reads of
+//     the hidden credential locations refused.
+//   - network: only the allowlist; strictAllowlist refuses other hosts
+//     instead of asking.
+//   - credentials.envVars: the denied variables, removed from the
+//     environment commands start with.
+func claudeExecSandbox(x *claudeExecWorkspace, configDir string, domains, deniedEnv []string) map[string]any {
+	envVars := make([]map[string]string, 0, len(deniedEnv))
+	for _, name := range deniedEnv {
+		envVars = append(envVars, map[string]string{"name": name, "mode": "deny"})
+	}
+	return map[string]any{
+		"enabled":                  true,
+		"failIfUnavailable":        true,
+		"allowUnsandboxedCommands": false,
+		"autoAllowBashIfSandboxed": true,
+		"filesystem": map[string]any{
+			"allowWrite": []string{x.ws.Clone, x.ws.Tmp},
+			"denyRead":   claudeExecHiddenPaths(x.home, configDir),
+		},
+		"network": map[string]any{
+			"allowedDomains":  domains,
+			"strictAllowlist": true,
+		},
+		"credentials": map[string]any{
+			"envVars": envVars,
+		},
+	}
+}
+
+// claudeSandboxFailureMarkers are what the CLI and the sandbox print when the
+// sandbox can't start or stops working: the CLI's own messages
+// (https://code.claude.com/docs/en/sandbox-troubleshooting), macOS's
+// sandbox-exec refusing to nest, and bubblewrap failing on Linux.
+var claudeSandboxFailureMarkers = []string{
+	"sandbox required but unavailable",
+	"sandbox is required",
+	"sandboxing is disabled for the rest of this session",
+	"sandbox_apply:",
+	"bwrap: setting up uid map",
+	"bwrap: no permissions to create new namespace",
+	"bwrap: can't mount proc",
+	"bwrap: loopback: failed rtm_newaddr",
+	"apparmor restriction on user namespaces stops bubblewrap",
+}
+
+// claudeSandboxFailure returns the first line of text that says the sandbox
+// is unavailable, "" when none does.
+func claudeSandboxFailure(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		lower := strings.ToLower(line)
+		for _, m := range claudeSandboxFailureMarkers {
+			if strings.Contains(lower, m) {
+				return strings.TrimSpace(line)
+			}
+		}
+	}
+	return ""
+}
+
+// errClaudeSandboxUnavailable is the review's error when the sandbox can't be
+// had: with execution on, the review fails rather than run without it.
+func errClaudeSandboxUnavailable(detail string) error {
+	msg := "claude_review_exec: Claude Code's command sandbox is unavailable here, so the review stopped; no command ran outside the sandbox. " +
+		"It runs on macOS, and on Linux and WSL2 with bubblewrap and socat installed (https://code.claude.com/docs/en/sandbox-troubleshooting). " +
+		"Turn claude_review_exec off to review without running commands."
+	if detail != "" {
+		msg += "\nclaude said: " + detail
+	}
+	return errors.New(msg)
+}
+
+// toolResultErrors returns the text of the tool_result blocks in a user
+// message that are errors. Content is a string or a list of text blocks.
+func (e *claudeStreamEvent) toolResultErrors() []string {
+	if e.Message == nil {
+		return nil
+	}
+	var blocks []struct {
+		Type    string          `json:"type"`
+		IsError bool            `json:"is_error"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(e.Message.Content, &blocks) != nil {
+		return nil
+	}
+	var out []string
+	for _, b := range blocks {
+		if b.Type != "tool_result" || !b.IsError {
+			continue
+		}
+		var s string
+		if json.Unmarshal(b.Content, &s) == nil {
+			out = append(out, s)
+			continue
+		}
+		var parts []struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(b.Content, &parts) == nil {
+			for _, p := range parts {
+				out = append(out, p.Text)
+			}
+		}
+	}
+	return out
+}
+
+// claudeHome returns the home directory the CLI sees: HOME in env, else the
+// process's.
+func claudeHome(env []string) string {
+	if h := lookupEnvVar(env, "HOME"); h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// errClaudeExecUnusable is returned by Run when execution was asked for but
+// can't be set up safely; the review fails instead of running without it.
+func errClaudeExecUnusable(why string) error {
+	return fmt.Errorf("claude_review_exec: %s, so the review stopped; nothing ran", why)
+}

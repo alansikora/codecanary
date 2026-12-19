@@ -532,9 +532,13 @@ func run(opts RunOptions, published *bool) (err error) {
 		// predictable. Triage operates on small per-thread prompts that don't
 		// benefit from filesystem lookups.
 		reviewMC.ClaudeReviewTools = NormalizeClaudeReviewTools(cfg.ClaudeReviewTools)
+		// Running commands is review-only too. The platform has already
+		// cleared it where it must not apply (GitHub; see dropExec).
+		reviewMC.ClaudeReviewExec = cfg.ClaudeReviewExec
 		triageMC.ClaudeArgs = cfg.ClaudeArgs
 		triageMC.ClaudePath = claudePath
 	}
+	reviewMC.WorkspaceTree = pr.TreeSHA
 	reviewProvider := NewProviderForRole(reviewMC, rctx.Env)
 	triageProvider := NewProviderForRole(triageMC, rctx.Env)
 	tracker := rctx.Tracker

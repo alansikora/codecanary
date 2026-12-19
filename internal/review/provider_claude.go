@@ -98,6 +98,19 @@ type claudeCLIProvider struct {
 	effort string
 	// stallAfter overrides claudeStallAfter; tests shorten it.
 	stallAfter time.Duration
+	// exec, when set, lets the reviewer run commands (claude_review_exec):
+	// each Run clones execTree from workDir's repository into a throwaway
+	// workspace and runs the CLI there under a generated sandbox. See
+	// enableExec and provider_claude_exec.go. execErr, when set, is why
+	// execution was asked for but can't be had; Run returns it.
+	exec     *ClaudeExecConfig
+	execTree string
+	execErr  error
+	// execRun is the workspace of the run in progress, set on the copy of
+	// the provider that one Run works with (runExec); nil otherwise.
+	execRun *claudeExecWorkspace
+	// deniedEnv are the variables denied to sandboxed commands in that run.
+	deniedEnv []string
 }
 
 // claudeAdvisorEnableEnvVar is the Claude CLI env var that opts into the
@@ -129,7 +142,10 @@ func newClaudeCLIProvider(mc *ModelConfig, env []string) ModelProvider {
 	}
 	switch {
 	case mc.EditFiles:
+		// The fix never runs commands, whatever else mc says.
 		p.enableFixTools(gitRepoRoot())
+	case mc.ClaudeReviewExec.On():
+		p.enableExec(mc.ClaudeReviewExec, mc.WorkspaceTree, gitRepoRoot())
 	case mc.ClaudeReviewTools != "":
 		p.enableReviewTools(mc.ClaudeReviewTools, gitRepoRoot())
 	}
@@ -165,6 +181,29 @@ func (p *claudeCLIProvider) enableReviewTools(tools, repoRoot string) {
 		p.reviewTools = tools
 		p.workDir = repoRoot
 		p.binaryPath = absIfRelativePath(p.binaryPath)
+	}
+}
+
+// enableExec turns on command execution for the reviewer (claude_review_exec):
+// the file tools plus Bash, confined as enableReviewTools confines them, with
+// the sandbox claudeExecSandbox describes on top. It fails closed the other
+// way from enableReviewTools: what can't be set up safely becomes execErr,
+// and the review fails instead of running without the sandbox or without the
+// commands the config asked for.
+func (p *claudeCLIProvider) enableExec(cfg *ClaudeExecConfig, tree, repoRoot string) {
+	switch {
+	case repoRoot == "":
+		p.execErr = errClaudeExecUnusable("not inside a git repository, so there is no tree to clone")
+	case tree == "":
+		p.execErr = errClaudeExecUnusable("this review has no working-tree snapshot to clone (commands run only on a local review)")
+	case hasFlag(p.extraArgs, "--settings"):
+		p.execErr = errClaudeExecUnusable("--settings in claude_args would replace the generated sandbox settings")
+	default:
+		p.reviewTools = claudeExecTools
+		p.workDir = repoRoot
+		p.binaryPath = absIfRelativePath(p.binaryPath)
+		p.exec = cfg
+		p.execTree = tree
 	}
 }
 
@@ -352,6 +391,13 @@ func (p *claudeCLIProvider) claudeSettings() map[string]any {
 			permissions["allow"] = allow
 			permissions["deny"] = append(slices.Clone(claudeReviewDenyRules), deny...)
 		}
+		if p.execRun != nil {
+			permissions["allow"] = []string{"Bash"}
+			permissions["deny"] = slices.Concat(claudeReviewDenyRules,
+				claudeExecReadDenyRules(claudeExecHiddenPaths(p.execRun.home, lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR"))),
+				claudeExecDenyRules)
+			settings["sandbox"] = claudeExecSandbox(p.execRun, lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR"), claudeExecDomains(p.exec.AllowedDomains), p.deniedEnv)
+		}
 		settings["permissions"] = permissions
 	}
 	return settings
@@ -380,6 +426,9 @@ func (p *claudeCLIProvider) buildArgs(opts RunOpts) []string {
 	}
 	if p.effort != "" {
 		args = append(args, "--effort", p.effort)
+	}
+	if p.execRun != nil {
+		args = append(args, "--append-system-prompt", claudeExecPrompt)
 	}
 	if opts.MaxBudgetUSD > 0 {
 		args = append(args, "--max-budget-usd", fmt.Sprintf("%.2f", opts.MaxBudgetUSD))
@@ -413,6 +462,38 @@ const claudeStderrTail = 4096
 const claudeStallAfter = 2 * time.Minute
 
 func (p *claudeCLIProvider) Run(ctx context.Context, prompt string, opts RunOpts) (*providerResult, error) {
+	if p.execErr != nil {
+		return nil, p.execErr
+	}
+	if p.exec != nil {
+		return p.runExec(ctx, prompt, opts)
+	}
+	return p.run(ctx, prompt, opts)
+}
+
+// runExec runs the call in a fresh throwaway clone of the reviewed tree,
+// removed when the call ends, failed or not. It works on a copy of the
+// provider, so calls that run at the same time each get their own clone.
+func (p *claudeCLIProvider) runExec(ctx context.Context, prompt string, opts RunOpts) (*providerResult, error) {
+	ws, err := newReviewWorkspace(p.workDir, p.execTree)
+	if err != nil {
+		return nil, errClaudeExecUnusable(err.Error())
+	}
+	defer func() {
+		if err := ws.Remove(); err != nil {
+			Stderrf(ansiYellow, "Warning: could not remove the reviewer's throwaway clone %s: %v\n", ws.Dir, err)
+		}
+	}()
+	run := *p
+	run.execRun = &claudeExecWorkspace{ws: ws, home: claudeHome(p.env)}
+	run.env, run.deniedEnv = claudeExecEnv(p.env, ws)
+	run.workDir = ws.Clone
+	return run.run(ctx, prompt, opts)
+}
+
+// run is Run for one configured provider: the call, and one retry after a
+// stall.
+func (p *claudeCLIProvider) run(ctx context.Context, prompt string, opts RunOpts) (*providerResult, error) {
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = claudeDefaultTimeout
@@ -445,6 +526,10 @@ func (p *claudeCLIProvider) runOnce(ctx context.Context, prompt string, opts Run
 	abortCtx, abort := context.WithCancel(ctx)
 	defer abort()
 
+	if p.exec != nil && p.execRun == nil {
+		// Only runExec's copy may run with execution on: it holds the sandbox.
+		return nil, &claudeStream{}, errClaudeExecUnusable("no sandbox workspace was set up for this call")
+	}
 	args := p.buildArgs(opts)
 	cmd := exec.CommandContext(abortCtx, p.binaryPath, args...)
 	cmd.Env = p.env
@@ -455,7 +540,7 @@ func (p *claudeCLIProvider) runOnce(ctx context.Context, prompt string, opts Run
 	// can hold the pipes open after the CLI is killed, and that must not turn
 	// a timeout into a hang.
 	cmd.WaitDelay = 5 * time.Second
-	stream := &claudeStream{model: p.modelLabel(), abort: abort}
+	stream := &claudeStream{model: p.modelLabel(), abort: abort, watchSandbox: p.execRun != nil}
 	stream.watch(stallAfter)
 	cmd.Stdout = stream
 	stderr := &tailBuffer{max: claudeStderrTail}
@@ -482,6 +567,15 @@ func (p *claudeCLIProvider) runOnce(ctx context.Context, prompt string, opts Run
 
 	if stream.rejected != nil {
 		return nil, stream, stream.rejectedError(p.modelLabel())
+	}
+	if stream.sandboxFailed != "" {
+		return nil, stream, errClaudeSandboxUnavailable(stream.sandboxFailed)
+	}
+	if p.execRun != nil && err != nil && stream.result == nil {
+		// failIfUnavailable: the CLI exits at startup, before any command.
+		if detail := claudeSandboxFailure(stderr.String() + "\n" + stream.other.String()); detail != "" {
+			return nil, stream, errClaudeSandboxUnavailable(detail)
+		}
 	}
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		return nil, stream, stream.timeoutError(timeout, stderr.String())
@@ -647,6 +741,12 @@ type claudeStream struct {
 	rejected  *claudeStreamEvent // the 429 that made us stop the CLI
 	other     bytes.Buffer       // lines that aren't stream events
 	partial   []byte             // an incomplete last line
+
+	// watchSandbox, set when the reviewer runs commands, stops the CLI on
+	// the first tool result that says the sandbox is unavailable, and
+	// sandboxFailed keeps that line: the review must not go on without it.
+	watchSandbox  bool
+	sandboxFailed string
 }
 
 // Write handles each complete line and keeps the rest for the next write.
@@ -744,6 +844,15 @@ func (s *claudeStream) handleLine(line []byte) {
 		extra = time.Duration(ev.RetryDelayMS) * time.Millisecond
 	}
 	s.sawEvent(&ev, extra)
+	if s.watchSandbox && ev.Type == "user" && s.sandboxFailed == "" {
+		for _, text := range ev.toolResultErrors() {
+			if detail := claudeSandboxFailure(text); detail != "" {
+				s.sandboxFailed = detail
+				s.abort()
+				return
+			}
+		}
+	}
 	switch {
 	case ev.Type == "result":
 		var resp claudeJSONResponse
