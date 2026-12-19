@@ -133,6 +133,9 @@ func RunFix(opts FixOptions) error {
 		fmt.Fprintf(os.Stderr, "fix.enabled is not set in the config — nothing to do\n")
 		return nil
 	}
+	// The fix model never gets Bash (claudeFixTools); say so when the config
+	// asks for commands, instead of leaving it unexplained.
+	cfg.dropExec("the fix job")
 	platform := opts.Platform
 	platform.SetStatusContext(cfg.EffectiveStatusContext())
 

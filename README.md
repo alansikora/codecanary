@@ -244,6 +244,8 @@ triage_model: haiku
 
 With the Claude CLI provider you can opt the reviewer into read-only `Read,Grep,Glob` tool use (`claude_review_tools`) so it can check code outside the diff before flagging it; file access is confined to the repository. See [Reviewer tool use](docs/configuration.md#reviewer-tool-use) for the security model before enabling it on repos that take fork PRs.
 
+For a local review of a repository whose authors you trust, `claude_review_exec` goes further: the reviewer can run commands to prove a finding by running the code, inside Claude Code's sandbox, in a throwaway clone of the change. It is off by default, honoured only from a config you pass with `-c` or your personal config, never under `--post`, in the GitHub Action or in the fix job, and the review fails where the sandbox can't be had. Read [Running commands in a local review](docs/configuration.md#running-commands-in-a-local-review), including what stays open, before turning it on.
+
 You can also create a `.codecanary/review.local.yml` for personal overrides (gitignored) — its rules, context, and ignore patterns are appended to the shared `review.yml`.
 
 For the full config reference including budget controls, size limits, timeouts, evaluation context, and the `review.yml` override file, see [docs/configuration.md](docs/configuration.md).

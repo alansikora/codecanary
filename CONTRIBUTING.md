@@ -37,6 +37,18 @@ CODECANARY_BIN=./codecanary E2E_REVIEW_MODEL=sonnet scripts/e2e-local-gate.sh
 
 It needs `git`, `claude` (logged in) and `python3` (to read the JSON). Every `codecanary` call runs under `env -i` with a PATH of links to `git`, `claude` and a few tools (never `gh`), a fresh HOME and `CLAUDE_CONFIG_DIR` passed through. When the Claude CLI's login is not reachable that way (on macOS it can live in the keychain, which a fresh HOME hides: the review fails with "Not logged in"), set `E2E_REAL_HOME=1`. It prints one PASS/FAIL line per assertion and the reviewed tree hash, exits non-zero on any failure (printing the raw output of the failing step), and removes its temp directories unless `E2E_KEEP=1`. Model answers vary, so it asserts on counts, flags and exit codes, never on wording.
 
+`scripts/e2e-local-exec.sh` walks `claude_review_exec` (the reviewer running commands in Claude Code's sandbox) the same way, with the same inputs: with a trusted `-c` config the reviewer runs the fixture's code in a throwaway clone and quotes a value only running it gives; the key in the repository's own config is dropped with its warning and no call gets Bash; with the key off every call is tool-less and runs in the checkout; on macOS an unavailable sandbox (the CLI run inside another one) fails the review with its message. The `claude` on its tool PATH is a wrapper that logs each call's directory and argv, so the assertions read what codecanary passed. Its last step runs the real-sandbox Go tests (below); `E2E_SKIP_GO_TESTS=1` skips them. Run it on macOS, or on Linux or WSL2 with bubblewrap and socat installed, before a release that touches the claude provider or the local flow.
+
+```sh
+E2E_REAL_HOME=1 scripts/e2e-local-exec.sh
+```
+
+The real-sandbox tests (`provider_claude_sandbox_test.go`) run the real Claude CLI with the generated sandbox and a planted `probe.sh` that checks a write inside and outside the clone, a canary file in a hidden folder, a host off the allowlist and a registry on it, `gh auth status`, `op whoami`, `git push`, the commands' environment, and on macOS asks the Keychain for an item that does not exist. They cost a model call each and need a logged-in `claude`, so they are skipped, with a message saying so, unless asked for:
+
+```sh
+CODECANARY_SANDBOX_TESTS=1 go test ./internal/review/ -run Sandbox_ -v -count=1   # CODECANARY_SANDBOX_MODEL=haiku by default
+```
+
 ## Architecture
 
 ### Core principle: adapters keep the engine agnostic

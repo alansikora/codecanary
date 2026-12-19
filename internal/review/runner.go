@@ -532,9 +532,13 @@ func run(opts RunOptions, published *bool) (err error) {
 		// predictable. Triage operates on small per-thread prompts that don't
 		// benefit from filesystem lookups.
 		reviewMC.ClaudeReviewTools = NormalizeClaudeReviewTools(cfg.ClaudeReviewTools)
+		// Running commands is review-only too. The platform has already
+		// cleared it where it must not apply (GitHub; see dropExec).
+		reviewMC.ClaudeReviewExec = cfg.ClaudeReviewExec
 		triageMC.ClaudeArgs = cfg.ClaudeArgs
 		triageMC.ClaudePath = claudePath
 	}
+	reviewMC.WorkspaceTree = pr.TreeSHA
 	reviewProvider := NewProviderForRole(reviewMC, rctx.Env)
 	triageProvider := NewProviderForRole(triageMC, rctx.Env)
 	tracker := rctx.Tracker
@@ -1104,7 +1108,8 @@ func threadFinding(platform ReviewPlatform, threads []ReviewThread, i int) Findi
 // auto-detects via findConfigSource() when configPath is empty. A config
 // auto-discovered in the repository is untrusted (see dropUntrustedKeys); one
 // passed with -c, the personal per-repo config, the legacy global config and
-// the GitHub Actions config are loaded as written.
+// the GitHub Actions config are loaded as written, except that
+// claude_review_exec is honoured only from the first two (dropUntrustedExec).
 func LoadReviewConfig(configPath string) (*ReviewConfig, error) {
 	source := sourcePersonal // a path given by the caller is trusted
 	if configPath == "" {
@@ -1118,8 +1123,16 @@ func LoadReviewConfig(configPath string) (*ReviewConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
-	if source == sourceRepo {
+	switch source {
+	case sourceRepo:
 		cfg.dropUntrustedKeys(configPath)
+	case sourceRepoCI:
+		// In CI the repository's config is the change's own.
+		cfg.dropUntrustedExec("the repository config", configPath)
+	case sourceLegacyGlobal:
+		// One file for every repository: it cannot say which repositories'
+		// authors are trusted to have their code run.
+		cfg.dropUntrustedExec("the legacy global config", configPath)
 	}
 	return cfg, nil
 }

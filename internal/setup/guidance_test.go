@@ -14,3 +14,16 @@ func TestPublicRepoPolicyGuidance(t *testing.T) {
 		t.Errorf("PublicRepoPolicyGuidance() =\n%s\nwant\n%s", got, want)
 	}
 }
+
+func TestLocalExecGuidance(t *testing.T) {
+	want := `Optional: claude_review_exec lets the reviewer run commands (a test, a
+  short script) to prove a finding, inside Claude Code's sandbox, in a
+  throwaway clone of your change. It is off by default and works on local
+  reviews only, from a config you trust: /home/u/.codecanary/repos/acme/widgets/config.yml
+  or a file you pass with -c (never in the GitHub Action). Turn it on only
+  for repositories whose authors you trust; first read
+  https://github.com/alansikora/codecanary/blob/main/docs/configuration.md#running-commands-in-a-local-review`
+	if got := LocalExecGuidance("/home/u/.codecanary/repos/acme/widgets/config.yml"); got != want {
+		t.Errorf("LocalExecGuidance() =\n%s\nwant\n%s", got, want)
+	}
+}
