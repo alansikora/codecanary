@@ -58,8 +58,10 @@ func LocalExecGuidance(configPath string) string {
   short script) to prove a finding, inside Claude Code's sandbox, in a
   throwaway clone of your change. It is off by default and works on local
   reviews only, from a config you trust: ` + configPath + `
-  or a file you pass with -c (never in the GitHub Action). Turn it on only
-  for repositories whose authors you trust; first read
+  or a file you pass with -c (never in the GitHub Action). The sandbox
+  still lets commands read files that are not on its hidden list and reach
+  the allowed package registries, so turn it on only for repositories whose
+  authors you trust; first read
   https://github.com/alansikora/codecanary/blob/main/docs/configuration.md#running-commands-in-a-local-review`
 }
 

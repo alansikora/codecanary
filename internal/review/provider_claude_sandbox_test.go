@@ -131,7 +131,11 @@ func runProbe(t *testing.T, tree, bin string, extraEnv ...string) (map[string]st
 	if model == "" {
 		model = "haiku"
 	}
-	mc := &ModelConfig{Provider: "claude", Model: model, ClaudePath: bin,
+	var command ClaudeCommand
+	if bin != "" {
+		command = ClaudeCommand{bin}
+	}
+	mc := &ModelConfig{Provider: "claude", Model: model, ClaudePath: command,
 		ClaudeReviewExec: &ClaudeExecConfig{Enabled: true}, WorkspaceTree: tree}
 	p := newClaudeCLIProvider(mc, append(resolveEnv(), extraEnv...)).(*claudeCLIProvider)
 	if p.execErr != nil {

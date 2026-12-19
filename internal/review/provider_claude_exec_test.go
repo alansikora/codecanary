@@ -727,3 +727,88 @@ func TestValidate_Exec(t *testing.T) {
 		t.Errorf("stderr = %q", out)
 	}
 }
+
+// ── The risk notice ──
+
+const wantExecNotice = "Note: claude_review_exec is on — the reviewer can run commands from the code under review, inside Claude Code's sandbox; they can read files that are not on the hidden list and reach the allowed package registries. Use it only for code whose authors you trust (docs/configuration.md, \"What stays open\").\n"
+
+func TestClaudeExecNotice(t *testing.T) {
+	configDirLine := "Note: claude_path or --claude-path is set and CLAUDE_CONFIG_DIR is not, so CodeCanary hides /home/u/.claude from commands as the Claude config directory; if the program it runs selects a different one, that directory is not hidden.\n"
+	cases := []struct {
+		name    string
+		command ClaudeCommand
+		env     []string
+		want    string
+	}{
+		{"default claude", nil, []string{"HOME=/home/u"}, wantExecNotice},
+		{"claude by name", ClaudeCommand{"claude"}, []string{"HOME=/home/u"}, wantExecNotice},
+		{"another path", ClaudeCommand{"/opt/bin/claude"}, []string{"HOME=/home/u"}, wantExecNotice + configDirLine},
+		{"launcher", ClaudeCommand{"my-launcher", "work-profile"}, []string{"HOME=/home/u"}, wantExecNotice + configDirLine},
+		{"launcher, config dir set", ClaudeCommand{"my-launcher", "work-profile"}, []string{"HOME=/home/u", "CLAUDE_CONFIG_DIR=/home/u/.claude-work"}, wantExecNotice},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := newClaudeCLIProvider(&ModelConfig{Provider: "claude", ClaudePath: c.command}, c.env).(*claudeCLIProvider)
+			p.enableExec(&ClaudeExecConfig{Enabled: true}, strings.Repeat("b", 40), "/repo/root")
+			if got := p.execNotice(); got != c.want {
+				t.Errorf("notice =\n%q\nwant\n%q", got, c.want)
+			}
+		})
+	}
+}
+
+// A review with the key on prints the notice once on stderr, however many
+// calls run commands, and never on stdout. With the key off or dropped it
+// prints nothing.
+func TestRunExec_NoticeOncePerReview(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	cases := []struct {
+		name, config string
+		trusted      bool
+		want         int
+	}{
+		{"on", execConfig + "max_diff_size: 120\n", true, 1},
+		{"off", "provider: claude\nreview_model: sonnet\ntriage_model: haiku\n", true, 0},
+		{"dropped", execConfig, false, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newGateRepo(t, c.config)
+			bin, calls := execClaude(t)
+			t.Setenv("TMPDIR", t.TempDir())
+			r.plantBug()
+			r.write("more.go", "package app\n\nfunc Sub(a, b int) int { return a - b }\n")
+			run := r.review(func(o *RunOptions) {
+				o.ClaudePath = bin
+				o.AllowPartial = true // max_diff_size splits the change into passes
+				if !c.trusted {
+					o.ConfigPath = ""
+				}
+			})
+			if run.err != nil {
+				t.Fatalf("review: %v\n%s", run.err, run.stderr)
+			}
+			if n := strings.Count(run.stderr, wantExecNotice); n != c.want {
+				t.Errorf("notice printed %d times, want %d:\n%s", n, c.want, run.stderr)
+			}
+			if strings.Contains(run.stdout, "claude_review_exec is on") {
+				t.Errorf("notice on stdout:\n%s", run.stdout)
+			}
+			if c.want == 1 {
+				reviews := 0
+				for _, call := range readCalls(t, calls) {
+					if argValue(call.args, "--model") == "sonnet" {
+						reviews++
+					}
+				}
+				if reviews < 2 {
+					t.Errorf("%d review calls, want several to show the notice is per review", reviews)
+				}
+				// --claude-path names a program other than claude.
+				if !strings.Contains(run.stderr, "Note: claude_path or --claude-path is set and CLAUDE_CONFIG_DIR is not") {
+					t.Errorf("config directory line missing:\n%s", run.stderr)
+				}
+			}
+		})
+	}
+}

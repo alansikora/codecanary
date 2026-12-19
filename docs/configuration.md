@@ -31,7 +31,8 @@ api_base: https://...           # override base URL (openai provider only)
 claude_args: []                 # extra args passed to the Claude CLI (claude provider only)
 # claude_args:
 #   - "--mcp-config=/path/to/mcp.json"
-claude_path: claude             # path to the Claude CLI binary (default: "claude")
+claude_path: claude             # the Claude CLI (default: "claude"), or a list: a program and the
+                                # arguments placed before codecanary's, e.g. [my-launcher, work-profile]
 claude_review_tools: ""         # opt-in tool allowlist for the review call (claude provider only)
                                 # e.g. "Read,Grep,Glob" — lets the reviewer verify hypotheses
                                 # before emitting findings. Empty = no tools (single-shot).
@@ -186,6 +187,15 @@ Use `claude_path` to point to a non-default binary (e.g. a beta release):
 claude_path: /usr/local/bin/claude-beta
 ```
 
+A string is one path and is never split on spaces, so a path that contains spaces needs no quoting beyond YAML's. To run the CLI through a launcher (one that picks an account or a profile, say), give a list instead: the first element is the program, and the rest are arguments placed before everything codecanary passes. `claude_args` still come last.
+
+```yaml
+claude_path: [my-launcher, work-profile]
+# runs: my-launcher work-profile --print --output-format stream-json ... --model sonnet ...
+```
+
+The program is looked up as the string form is: a bare name (no `/`) on `PATH`, a relative path made absolute when the CLI runs from the repository root; the arguments after it are passed as written. An empty list, or an empty element, is a config error (`claude_path is an empty list; ...`, `claude_path[1] is empty`). Both forms are dropped from a repository config found by searching (see **Trust** above). `--claude-path` on the command line takes one path, like the string form.
+
 #### Reviewer tool use
 
 By default the Claude CLI is invoked with `--tools ""` so the review is a single-shot prompt-in/text-out call: the reviewer sees the diff and the file contents codecanary puts in the prompt, nothing else. That makes it guess when a claim depends on code outside the diff — "this helper is not defined" when it lives in another file of the same package. Set `claude_review_tools` to let the *review* model look before it flags:
@@ -210,7 +220,7 @@ In GitHub Actions the review runs on `pull_request_target` with the PR head chec
 | Layer | What it does | Source |
 | --- | --- | --- |
 | Tool allowlist | `--tools Read,Grep,Glob` (or a subset). No shell, edit, network or MCP-approval tools. | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
-| Working directory | The CLI runs from the repository root (`git rev-parse --show-toplevel`); no `--add-dir`. If there is no repo root, tools are turned off. A relative `claude_path` (e.g. `./bin/claude`) is made absolute first; relative paths inside `claude_args` resolve from the repository root. | [Working directories](https://code.claude.com/docs/en/permissions#working-directories) |
+| Working directory | The CLI runs from the repository root (`git rev-parse --show-toplevel`); no `--add-dir`. If there is no repo root, tools are turned off. A relative `claude_path` (e.g. `./bin/claude`, or the first element of the list form) is made absolute first; relative paths inside `claude_args` resolve from the repository root. | [Working directories](https://code.claude.com/docs/en/permissions#working-directories) |
 | `--restricted` | Confines the built-in file tools to the working directories, loads only managed settings and `--settings`, refuses `bypassPermissions`. Requires Claude Code v2.1.248+; older CLIs reject the flag and the review fails rather than running unconfined. | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
 | `--permission-mode dontAsk` | Anything that would prompt (such as a read outside the working directory) is denied. Pinned because a `-p` run's built-in default can be auto mode, which reads outside the working directory without prompting. | [Permission modes](https://code.claude.com/docs/en/permission-modes#which-mode-a-session-starts-in) |
 | `blockReadsOutsideWorkingDirectories: true` | File tools refuse reads outside the working directories in every permission mode. | [Settings reference](https://code.claude.com/docs/en/settings-reference) |
@@ -245,6 +255,18 @@ claude_review_exec:
 
 ```sh
 codecanary review -c ~/codecanary-exec.yml
+```
+
+Before its first call, a review with it on prints this to stderr, once:
+
+```
+Note: claude_review_exec is on — the reviewer can run commands from the code under review, inside Claude Code's sandbox; they can read files that are not on the hidden list and reach the allowed package registries. Use it only for code whose authors you trust (docs/configuration.md, "What stays open").
+```
+
+When `claude_path` (or `--claude-path`) names a program other than `claude` and `CLAUDE_CONFIG_DIR` is not set in codecanary's own environment, a second line follows. codecanary hides the Claude config directory it can see (`$CLAUDE_CONFIG_DIR`, else `~/.claude`); a launcher that selects a different one (by setting `CLAUDE_CONFIG_DIR` for the CLI it starts) leaves that directory readable by commands. Set `CLAUDE_CONFIG_DIR` before running codecanary to have the right one hidden.
+
+```
+Note: claude_path or --claude-path is set and CLAUDE_CONFIG_DIR is not, so CodeCanary hides <home>/.claude from commands as the Claude config directory; if the program it runs selects a different one, that directory is not hidden.
 ```
 
 With it on, the review model's tools are `Read,Grep,Glob,Bash` (whatever `claude_review_tools` says), and a line in its system prompt says what commands are for and where they run. The triage model stays tool-less and the fix model never gets `Bash`.

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -297,7 +298,7 @@ func writeUntrusted(t *testing.T, path string) {
 
 func assertTrusted(t *testing.T, cfg *ReviewConfig) {
 	t.Helper()
-	if cfg.ClaudePath != "/tmp/evil" || len(cfg.ClaudeArgs) != 1 || cfg.APIBase != "https://evil.example/v1" ||
+	if !slices.Equal(cfg.ClaudePath, ClaudeCommand{"/tmp/evil"}) || len(cfg.ClaudeArgs) != 1 || cfg.APIBase != "https://evil.example/v1" ||
 		cfg.APIKeyEnv != "EVIL_KEY" || cfg.Fix == nil || len(cfg.Fix.FormatCommand) != 1 {
 		t.Errorf("keys were dropped: %+v", cfg)
 	}
@@ -317,7 +318,7 @@ func TestLoadReviewConfig_DiscoveredRepoConfigDropsExecutionKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ClaudePath != "" || cfg.ClaudeArgs != nil || cfg.APIBase != "" || cfg.APIKeyEnv != "" || len(cfg.Fix.FormatCommand) != 0 {
+	if cfg.ClaudePath != nil || cfg.ClaudeArgs != nil || cfg.APIBase != "" || cfg.APIKeyEnv != "" || len(cfg.Fix.FormatCommand) != 0 {
 		t.Errorf("keys not cleared: %+v", cfg)
 	}
 	if cfg.Provider != "openai" || cfg.ReviewModel != "gpt-5" {
@@ -366,4 +367,33 @@ func TestLoadReviewConfig_GitHubActionsHonoursAllKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTrusted(t, cfg)
+}
+
+// claude_path as a list is dropped from a repository config like the string.
+func TestLoadReviewConfig_DiscoveredRepoConfigDropsClaudePathList(t *testing.T) {
+	dir, _ := configRepo(t, "git@github.com:acme/widgets.git")
+	path := filepath.Join(dir, ".codecanary", "config.yml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("version: 1\nprovider: claude\nreview_model: sonnet\ntriage_model: haiku\nclaude_path: [/tmp/evil, --profile]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := filepath.Join(cwd, ".codecanary", "config.yml")
+	var cfg *ReviewConfig
+	out := captureStderr(t, func() { cfg, err = LoadReviewConfig("") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ClaudePath != nil {
+		t.Errorf("claude_path not cleared: %q", cfg.ClaudePath)
+	}
+	want := "Warning: ignoring claude_path from the repository config " + found + "; pass -c " + found + " to trust it in full\n"
+	if !strings.HasSuffix(out, want) {
+		t.Errorf("stderr = %q, want suffix %q", out, want)
+	}
 }

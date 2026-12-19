@@ -509,17 +509,15 @@ func run(opts RunOptions, published *bool) (err error) {
 	claudePath := cfg.ClaudePath
 	if cfg.Provider == "claude" {
 		if opts.ClaudePath != "" {
-			claudePath = opts.ClaudePath
+			claudePath = ClaudeCommand{opts.ClaudePath}
 		}
-		// Resolve the effective binary path before validation so LookPath and
-		// execution use the same value.
-		if claudePath == "" {
-			claudePath = "claude"
-		}
+		// Resolve the effective command before validation so LookPath and
+		// execution use the same program.
+		claudePath = claudePath.orDefault()
 		cfg.ClaudePath = claudePath
 		if !opts.DryRun {
-			if _, err := exec.LookPath(claudePath); err != nil {
-				return fmt.Errorf("claude binary %q not found: %w", claudePath, err)
+			if _, err := exec.LookPath(claudePath[0]); err != nil {
+				return fmt.Errorf("claude binary %q not found: %w", claudePath[0], err)
 			}
 		}
 	}
