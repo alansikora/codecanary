@@ -88,8 +88,13 @@ var reviewCmd = &cobra.Command{
 		}
 		review.Stderrf(review.ColorCyan, "Reviewing local changes on %s\n", pr.HeadBranch)
 
+		// Best effort, from the origin URL: a local review never runs gh and
+		// works without a GitHub remote (the repo only keys telemetry).
+		localRepo, _ := review.RepoSlug()
+
 		return review.Run(review.RunOptions{
 			PR:             pr,
+			Repo:           localRepo,
 			ConfigPath:     configPath,
 			Output:         output,
 			DryRun:         dryRun,
