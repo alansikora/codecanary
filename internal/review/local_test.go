@@ -1,10 +1,11 @@
 package review
 
 import (
-	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // localRepo builds a repo with main (a.txt, b.txt) and checks out "feature".
@@ -316,22 +317,39 @@ func TestLocalIncrementalDiffAfterRebaseIgnoresBaseChanges(t *testing.T) {
 	}
 }
 
-// A same-size edit made right after the index was written must be in the
-// snapshot: the copied index keeps the original's timestamp, so git still
-// re-checks entries that are as new as the index.
-func TestWorkingTreeSnapshotSeesSameSizeEditRightAfterIndexWrite(t *testing.T) {
+// A same-size edit made in the same second as the last index write must be
+// in the snapshot, even when the snapshot is taken a second later. Git
+// compares timestamps by the second and re-checks by content only the entries
+// that are as new as the index file, so the copied index keeps the original's
+// timestamp: stamped "now", it would make git trust the stale entry.
+func TestWorkingTreeSnapshotSeesSameSecondSameSizeEdit(t *testing.T) {
 	r := localRepo(t)
-	for i := range 20 {
-		r.write("a.txt", fmt.Sprintf("one\nv%02d\nthree\n", i))
+	for attempt := 0; ; attempt++ {
+		r.write("a.txt", "one\nold\nthree\n")
 		r.git("add", "a.txt")
-		r.write("a.txt", fmt.Sprintf("one\nw%02d\nthree\n", i))
-		tree, err := WorkingTreeSnapshot()
+		r.write("a.txt", "one\nnew\nthree\n")
+		idx, err := os.Stat(filepath.Join(r.dir, ".git", "index"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := r.git("show", tree+":a.txt")
-		if want := fmt.Sprintf("one\nw%02d\nthree", i); strings.TrimSpace(got) != want {
-			t.Fatalf("round %d: snapshot holds %q, want %q", i, got, want)
+		file, err := os.Stat(filepath.Join(r.dir, "a.txt"))
+		if err != nil {
+			t.Fatal(err)
 		}
+		if idx.ModTime().Unix() == file.ModTime().Unix() {
+			break
+		}
+		if attempt == 5 {
+			t.Skip("could not write the index and the file in the same second")
+		}
+	}
+	time.Sleep(1100 * time.Millisecond)
+
+	tree, err := WorkingTreeSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(r.git("show", tree+":a.txt")); got != "one\nnew\nthree" {
+		t.Fatalf("snapshot holds %q, want the edited file", got)
 	}
 }
