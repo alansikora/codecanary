@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -569,5 +570,43 @@ func TestMultiPassSplitsTheIncrementalRound(t *testing.T) {
 		if f.Status != "new" {
 			t.Errorf("finding %s status = %q, want new", f.FixRef, f.Status)
 		}
+	}
+}
+
+// A file that is itself a symlink is read whole (its diff is the link
+// target); a file under a symlinked directory leaving the repository has its
+// contents refused and is listed as unreadable_link. Neither makes a review
+// partial, and the JSON coverage keeps today's keys and contents.
+func TestCoverageSymlinkAndSymlinkedParent(t *testing.T) {
+	files := map[string]string{"a.go": "package a\n"}
+	r := newPassRun(t, files, answerEveryFile)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.go"), []byte("package secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, "ext"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("a.go", "link.go"); err != nil {
+		t.Fatal(err)
+	}
+	r.opts.PR.Files = append(r.opts.PR.Files, "ext/secret.go", "link.go")
+	r.opts.PR.Diff += newFileDiff("ext/secret.go", "package secret\n") + newFileDiff("link.go", "a.go")
+	if err := r.run(); err != nil {
+		t.Fatalf("Run = %v, want nil: a link refused for safety does not make a review partial", err)
+	}
+	c := r.p.published.Coverage
+	if want := []UnreadFile{{Path: "ext/secret.go", Reason: UnreadUnreadableLink}}; !reflect.DeepEqual(c.Unread(), want) {
+		t.Errorf("Unread = %+v, want %+v", c.Unread(), want)
+	}
+	if c.Partial() {
+		t.Error("Partial = true, want false")
+	}
+	got, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"diff_only":["ext/secret.go","link.go"]}`; string(got) != want {
+		t.Errorf("coverage JSON = %s, want %s", got, want)
 	}
 }

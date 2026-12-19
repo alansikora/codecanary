@@ -29,6 +29,7 @@ type ReviewCoverage struct {
 
 	binary   []string // the Excluded files that are binary, not ignored
 	symlinks []string // the DiffOnly files that are symlinks: their diff is all there is
+	links    []string // the DiffOnly files under a symlinked directory leaving the repo: contents refused
 }
 
 // IsEmpty reports whether every changed file was reviewed in full.
@@ -41,6 +42,7 @@ const (
 	UnreadDiffTruncated    = "diff_truncated"     // its diff alone is over max_diff_size
 	UnreadContentsTooLarge = "contents_too_large" // its contents are over max_file_size / max_total_size
 	UnreadPassFailed       = "pass_failed"        // its review pass failed or was skipped
+	UnreadUnreadableLink   = "unreadable_link"    // under a symlinked directory leaving the repo: contents refused, diff reviewed
 	UnreadBinary           = "binary"             // binary: listed, never reviewed, not a failure
 	UnreadIgnored          = "ignored"            // matches an ignore pattern: policy, not a failure
 )
@@ -53,8 +55,12 @@ type UnreadFile struct {
 
 // Partial reports whether the reviewer did not read the whole change: a
 // file's diff was trimmed, its contents were left out for size, or its
-// review pass did not complete. Ignored and binary files do not count, and
-// neither do symlinks, whose diff is their whole content.
+// review pass did not complete — what a larger limit or a re-run would read.
+// What policy keeps out does not count, since no re-run would read it:
+// ignored and binary files, and a file under a symlinked directory that
+// leaves the repository (unreadable_link: its contents are refused for
+// safety, its diff is still reviewed). A file that is itself a symlink is not
+// listed at all: its diff, the link target, is its whole content.
 func (c *ReviewCoverage) Partial() bool {
 	for _, u := range c.Unread() {
 		if unreadIsPartial(u.Reason) {
@@ -67,7 +73,7 @@ func (c *ReviewCoverage) Partial() bool {
 // Unread lists the changed files the review did not read whole, one entry
 // per file, sorted by path. A file with several reasons gets the one that
 // left the most out: pass_failed, then diff_truncated, then
-// contents_too_large.
+// unreadable_link or contents_too_large.
 func (c *ReviewCoverage) Unread() []UnreadFile {
 	if c == nil {
 		return nil
@@ -82,6 +88,7 @@ func (c *ReviewCoverage) Unread() []UnreadFile {
 	}
 	set(c.PassFailed, UnreadPassFailed)
 	set(c.TruncatedDiff, UnreadDiffTruncated)
+	set(c.links, UnreadUnreadableLink)
 	linked := make(map[string]bool, len(c.symlinks))
 	for _, f := range c.symlinks {
 		linked[f] = true
@@ -104,7 +111,7 @@ func (c *ReviewCoverage) Unread() []UnreadFile {
 
 // unreadIsPartial reports whether an Unread reason makes the review partial.
 func unreadIsPartial(reason string) bool {
-	return reason != UnreadBinary && reason != UnreadIgnored
+	return reason != UnreadBinary && reason != UnreadIgnored && reason != UnreadUnreadableLink
 }
 
 // FileContentsResult is what FetchFileContents read and what it left out.
@@ -114,6 +121,7 @@ type FileContentsResult struct {
 	DiffOnly []string          // over the size limits — review from the diff alone
 	Binary   []string          // the Excluded files that are binary
 	Symlinks []string          // the DiffOnly files that are symlinks
+	Links    []string          // the DiffOnly files under a symlinked directory leaving the repo
 }
 
 // FetchFileContents reads the full contents of changed files from disk.
@@ -146,6 +154,7 @@ func FetchFileContents(files []string, ignorePatterns []string, maxPerFile, maxT
 			// Never read through a link out of the checkout (a symlinked
 			// parent directory). The file's diff is still reviewed.
 			res.DiffOnly = append(res.DiffOnly, path)
+			res.Links = append(res.Links, path)
 			continue
 		}
 		if err != nil {
@@ -191,7 +200,7 @@ func scopePRForPrompt(pr *PRData, fc FileContentsResult, maxDiffSize int) *Revie
 	}
 
 	pr.FileContents = fc.Contents
-	coverage := &ReviewCoverage{DiffOnly: fc.DiffOnly, Excluded: fc.Excluded, binary: fc.Binary, symlinks: fc.Symlinks}
+	coverage := &ReviewCoverage{DiffOnly: fc.DiffOnly, Excluded: fc.Excluded, binary: fc.Binary, symlinks: fc.Symlinks, links: fc.Links}
 
 	if len(fc.Excluded) > 0 {
 		// Ignored and binary files leave the review entirely: drop them from

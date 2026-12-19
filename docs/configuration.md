@@ -421,7 +421,7 @@ The workflow runs on `pull_request_target`, so a PR from a fork is reviewed with
 | Git credentials | On fork PRs the checkout doesn't persist the token in `.git/config` (`persist-credentials` is false for forks). |
 | The CodeCanary app token | A review's token has `contents: read`, so nothing the review does can push to the fork or the base repository ([what the app token can do](#what-the-app-token-can-do)). |
 | Reviewer tools | Off unless the base branch's config enables `claude_review_tools`. A fork can't turn them on. |
-| Symbolic links | A PR file that is a symlink is reviewed from its diff only; its target is never read. Project docs and `.claude/rules` files are never read through a symlink that leaves the repository or points into `.git` (`readRepoFile`); such a file is skipped with a log line. Links inside the repository, like `CLAUDE.md -> AGENTS.md`, still load as project docs. Otherwise a fork could commit `notes.md -> /proc/self/environ` and get the process environment, provider secret included, into the prompt. The workflow also removes `.codecanary` / `.claude` symlinks before pinning config, so pinning can't write or delete outside the checkout. |
+| Symbolic links | A PR file that is a symlink is reviewed from its diff only; its target is never read. Project docs, `.claude/rules` files and changed files are never read through a symlink that leaves the repository or points into `.git` (`readRepoFile`): such a doc or rule is skipped with a log line, and such a changed file is reviewed from its diff only. Links inside the repository, like `CLAUDE.md -> AGENTS.md`, still load as project docs. Otherwise a fork could commit `notes.md -> /proc/self/environ` and get the process environment, provider secret included, into the prompt. The workflow also removes `.codecanary` / `.claude` symlinks before pinning config, so pinning can't write or delete outside the checkout. |
 
 What a fork can still do is put text in its diff or PR body that tries to steer the review, for example to hide a problem or raise a false one. Without tools or project settings, the reviewer can't read secrets or run anything, so the most a fork can do is shape the review's text.
 
@@ -546,15 +546,18 @@ A pull request review (`--post`, the GitHub Action) sends one prompt. When the c
 
 A local review (`codecanary review` without `--post`) does not trim to fit. When the change's diff is over `max_diff_size` or its files' contents are over `max_total_size`, it is reviewed in several passes: the files, in path order, are packed into groups whose diff and contents each fit, each group is reviewed with the same prompt (docs, rules, intent) plus a note naming the change's other files, and the findings are merged. stderr shows `Review pass N of M` per pass, and the cost is the sum of the passes. `--dry-run` prints every pass prompt, separated by a `---` line.
 
-What can still be left partial:
+Why a changed file may not be read whole, and whether that makes the review partial (exit 1). The rule: a file is partial when a larger limit or a re-run would read it; what policy keeps out is not.
 
-| Reason | When |
-|---|---|
-| `diff_truncated` | one file's diff alone is over `max_diff_size`: it is reviewed alone, with its diff trimmed |
-| `contents_too_large` | a file's contents are over `max_file_size` (or alone over `max_total_size`): reviewed from its diff only |
-| `pass_failed` | its pass failed, was skipped because `max_budget_usd` was spent, or its truncated answer could not be read |
+| Reason | When | Partial |
+|---|---|---|
+| `diff_truncated` | one file's diff alone is over `max_diff_size`: it is reviewed alone, with its diff trimmed | yes |
+| `contents_too_large` | a file's contents are over `max_file_size` (or alone over `max_total_size`): reviewed from its diff only | yes |
+| `pass_failed` | its pass failed, was skipped because `max_budget_usd` was spent, or its truncated answer could not be read | yes |
+| `unreadable_link` | its path goes through a symlinked directory that leaves the repository or enters `.git`: its contents are never read, its diff is reviewed | no |
+| `ignored` | matches an `ignore` pattern: not reviewed | no |
+| `binary` | a binary file: not reviewed | no |
 
-Files matching `ignore` patterns (`ignored`) and binary files (`binary`) are listed in the JSON `coverage` but are not reviewed and do not make a review partial; a symlink's diff is all there is to it, so it is read whole.
+A file that is itself a symlink is not listed: its diff, the link target, is all there is to it, so it is read whole. In the JSON `coverage`, `unreadable_link` files and symlinks are under `diff_only`, ignored and binary files under `excluded`, as in a PR review.
 
 Exit codes of a local review:
 
