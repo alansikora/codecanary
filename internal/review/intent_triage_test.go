@@ -53,7 +53,7 @@ func TestIntentFindingsRecordTheIntent(t *testing.T) {
 func TestIntentThreadEvaluationSeesTheCurrentIntent(t *testing.T) {
 	th := intentThread(intentBefore, true)
 	triaged := ClassifyThreads([]ReviewThread{th}, limitFixDiff, limitFixDiff, BotLogin, []string{"gate.mjs"}, nil)
-	applyIntent(triaged, intentAfter, limitFixDiff, nil)
+	applyIntent(triaged, intentAfter, limitFixDiff, nil, threadFindingOf)
 	if triaged[0].Class != TriageCodeChanged {
 		t.Fatalf("class = %v, want code changed", triaged[0].Class)
 	}
@@ -84,7 +84,7 @@ func TestIntentThreadRecheckedWhenTheIntentChanged(t *testing.T) {
 	}
 	for _, c := range cases {
 		triaged := ClassifyThreads([]ReviewThread{c.thread}, "", limitFixDiff, BotLogin, []string{"gate.mjs"}, nil)
-		applyIntent(triaged, c.intent, limitFixDiff, nil)
+		applyIntent(triaged, c.intent, limitFixDiff, nil, threadFindingOf)
 		if triaged[0].Class != c.want {
 			t.Errorf("%s: class = %v, want %v", c.name, triaged[0].Class, c.want)
 		}
@@ -98,13 +98,13 @@ func TestIntentThreadRecheckedWhenTheIntentChanged(t *testing.T) {
 func TestApplyIntentLeavesOtherThreadsAlone(t *testing.T) {
 	other := limitThread(false)
 	triaged := ClassifyThreads([]ReviewThread{other, intentThread(intentBefore, false)}, "", limitFixDiff, BotLogin, []string{"gate.mjs"}, nil)
-	applyIntent(triaged, intentAfter, limitFixDiff, nil)
+	applyIntent(triaged, intentAfter, limitFixDiff, nil, threadFindingOf)
 	if triaged[0].Class != TriageSkip || triaged[0].Intent != nil {
 		t.Errorf("non-intent thread changed: class %v, intent %v", triaged[0].Class, triaged[0].Intent)
 	}
 
 	off := ClassifyThreads([]ReviewThread{intentThread(intentBefore, false)}, "", limitFixDiff, BotLogin, []string{"gate.mjs"}, nil)
-	applyIntent(off, nil, limitFixDiff, nil)
+	applyIntent(off, nil, limitFixDiff, nil, threadFindingOf)
 	if off[0].Class != TriageSkip || off[0].Intent != nil {
 		t.Errorf("intent review off: class %v, intent %v", off[0].Class, off[0].Intent)
 	}
@@ -112,3 +112,7 @@ func TestApplyIntentLeavesOtherThreadsAlone(t *testing.T) {
 		t.Error("intent thread prompt has no intent section")
 	}
 }
+
+// threadFindingOf reads the finding from the thread's own marker, as GitHub
+// mode does.
+func threadFindingOf(t TriagedThread) Finding { return FindingFromThread(t.Thread) }

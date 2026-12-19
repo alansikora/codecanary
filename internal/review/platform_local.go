@@ -1,8 +1,10 @@
 package review
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // LocalPlatform implements ReviewPlatform for local-only reviews (no PR).
@@ -134,13 +136,15 @@ func (l *LocalPlatform) LoadRules(_ *PRData, configPath string) (*RuleSources, e
 // SetRunStatus is a no-op: there is no commit status locally.
 func (l *LocalPlatform) SetRunStatus(_, _, _ string) {}
 
-// PublishGate prints the blockers that stopped the review.
+// PublishGate prints the blockers that stopped the review and fails: a local
+// run that did not review must not exit 0, or a caller gating on it would
+// read the missing review as a clean one.
 func (l *LocalPlatform) PublishGate(_ string, blockers []string) error {
 	Stderrf(ansiYellow, "Not reviewed — blocking:\n")
 	for _, b := range blockers {
 		fmt.Fprintf(os.Stderr, "  - %s\n", b)
 	}
-	return nil
+	return errors.New("not reviewed: " + strings.Join(blockers, "; "))
 }
 
 // AnswerRejectedReplies is a no-op: local findings have no threads.
