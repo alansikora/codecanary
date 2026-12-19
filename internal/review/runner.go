@@ -136,7 +136,7 @@ type reviewContext struct {
 // records in Coverage which files the prompt does not show in full. Both the PR and local paths use this.
 func prepareReview(pr *PRData, rules *RuleSources, tier *Tier) (*reviewContext, error) {
 	cfg := rules.Config
-	projectDocs := readProjectDocsFrom(rules.Root, pr.Files)
+	projectDocs := readProjectDocsFrom(rules.Root, pr.Files, rules.FollowImports)
 	ctxFiles, err := readContextFiles(rules.Root, cfg, pr.Files, tier, cfg.EffectiveMaxFileSize())
 	if err != nil {
 		return nil, err
@@ -147,7 +147,7 @@ func prepareReview(pr *PRData, rules *RuleSources, tier *Tier) (*reviewContext, 
 			projectDocs[k] = v
 		}
 	}
-	for k, v := range readClaudeRulesFrom(rules.Root, pr.Files) {
+	for k, v := range readClaudeRulesFrom(rules.Root, pr.Files, rules.FollowImports) {
 		if _, exists := projectDocs[k]; exists {
 			// Namespaces normally differ (.claude/rules/ vs CLAUDE.md paths);
 			// guard anyway so a rule can never silently clobber a project doc.
@@ -334,13 +334,12 @@ func run(opts RunOptions, published *bool) (err error) {
 	platform := opts.Platform
 	pr := opts.PR
 
-	// 1. Resolve repo name — needed for GitHub API calls and telemetry.
+	// 1. Resolve repo name — needed for GitHub API calls and telemetry. A
+	// pre-fetched PR (local review) never asks gh: the caller sets opts.Repo
+	// from the git remote when it can, and leaves it empty otherwise.
 	var detectRepoErr error
-	if opts.Repo == "" {
+	if opts.Repo == "" && pr == nil {
 		opts.Repo, detectRepoErr = DetectRepo()
-		if opts.Repo == "" && pr != nil && detectRepoErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not detect repo for telemetry: %v\n", detectRepoErr)
-		}
 	}
 
 	// Propagate resolved repo to the platform adapter.
@@ -998,18 +997,25 @@ func threadFinding(platform ReviewPlatform, threads []ReviewThread, i int) Findi
 }
 
 // LoadReviewConfig loads the review config from the given path, or
-// auto-detects via FindConfig() when configPath is empty.
+// auto-detects via findConfigSource() when configPath is empty. A config
+// auto-discovered in the repository is untrusted (see dropUntrustedKeys); one
+// passed with -c, the personal per-repo config, the legacy global config and
+// the GitHub Actions config are loaded as written.
 func LoadReviewConfig(configPath string) (*ReviewConfig, error) {
+	source := sourcePersonal // a path given by the caller is trusted
 	if configPath == "" {
-		found, err := FindConfig()
+		found, src, err := findConfigSource()
 		if err != nil {
 			return nil, fmt.Errorf("loading config: %w", err)
 		}
-		configPath = found
+		configPath, source = found, src
 	}
 	cfg, err := LoadConfig(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
+	}
+	if source == sourceRepo {
+		cfg.dropUntrustedKeys(configPath)
 	}
 	return cfg, nil
 }

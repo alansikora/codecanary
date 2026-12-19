@@ -777,9 +777,21 @@ func loadConfig(path string, walkRepo bool) (*ReviewConfig, error) {
 // FindRepoConfig walks up from the current directory looking for the
 // repo-level config at .codecanary/config.yml (or legacy .codecanary.yml).
 func FindRepoConfig() (string, error) {
+	return findRepoConfigWithin("")
+}
+
+// findRepoConfigWithin is FindRepoConfig with the walk stopping at root
+// (inclusive) when root is not empty. An unbounded walk reaches the home
+// directory for a clone under it, and an ancestor's config is not the
+// repository's.
+func findRepoConfigWithin(root string) (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf("getting working directory: %w", err)
+	}
+	realRoot := ""
+	if root != "" {
+		realRoot, _ = filepath.EvalSymlinks(root)
 	}
 
 	for {
@@ -794,6 +806,11 @@ func FindRepoConfig() (string, error) {
 			return legacyPath, nil
 		}
 
+		if realRoot != "" {
+			if real, err := filepath.EvalSymlinks(dir); err != nil || real == realRoot {
+				break
+			}
+		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			break
@@ -804,33 +821,118 @@ func FindRepoConfig() (string, error) {
 	return "", fmt.Errorf("no .codecanary/config.yml found")
 }
 
-// FindConfig returns the config path for the current environment.
-// In GitHub Actions it returns the repo-level .codecanary/config.yml.
-// Otherwise it returns the per-repo local config at
-// ~/.codecanary/repos/<owner>/<repo>/config.yml, falling back to the
-// legacy global ~/.codecanary/config.yml with a deprecation warning.
-func FindConfig() (string, error) {
-	if os.Getenv("GITHUB_ACTIONS") != "" {
-		return FindRepoConfig()
+// dropUntrustedKeys clears the keys of a config found by searching the
+// repository (not passed with -c) that choose what the local run executes or
+// where it sends the stored provider secret: claude_path and claude_args name
+// a program and its command line, api_base and api_key_env point the secret at
+// another host or variable, fix.format_command is a command line. A cloned
+// third-party repository could otherwise set them just by being reviewed. It
+// warns once, naming the keys that were set.
+func (c *ReviewConfig) dropUntrustedKeys(path string) {
+	var dropped []string
+	if c.ClaudePath != "" {
+		dropped = append(dropped, "claude_path")
+		c.ClaudePath = ""
 	}
+	if len(c.ClaudeArgs) > 0 {
+		dropped = append(dropped, "claude_args")
+		c.ClaudeArgs = nil
+	}
+	if c.APIBase != "" {
+		dropped = append(dropped, "api_base")
+		c.APIBase = ""
+	}
+	if c.APIKeyEnv != "" {
+		dropped = append(dropped, "api_key_env")
+		c.APIKeyEnv = ""
+	}
+	if c.Fix != nil && len(c.Fix.FormatCommand) > 0 {
+		dropped = append(dropped, "fix.format_command")
+		c.Fix.FormatCommand = nil
+	}
+	if len(dropped) > 0 {
+		Stderrf(ansiYellow, "Warning: ignoring %s from the repository config %s; pass -c %s to trust it in full\n", strings.Join(dropped, ", "), path, path)
+	}
+}
 
-	localPath, err := LocalConfigPath()
+// configSource says where FindConfig found the config, which decides how far
+// it is trusted (see LoadReviewConfig).
+type configSource int
+
+const (
+	sourceRepoCI       configSource = iota // GitHub Actions: the repository's config
+	sourcePersonal                         // ~/.codecanary/repos/<owner>/<repo>/config.yml
+	sourceRepo                             // the clone's own .codecanary/config.yml, found by searching
+	sourceLegacyGlobal                     // ~/.codecanary/config.yml
+)
+
+// findLocalRepoConfig returns the config inside the current git work tree.
+// Outside a work tree there is none, and the legacy global file is never
+// returned, even when the home directory is itself a work tree.
+func findLocalRepoConfig() (string, error) {
+	root := gitRepoRoot()
+	if root == "" {
+		return "", fmt.Errorf("not in a git work tree")
+	}
+	path, err := findRepoConfigWithin(root)
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(localPath); err == nil {
-		return localPath, nil
+	if home, herr := os.UserHomeDir(); herr == nil {
+		a, e1 := filepath.EvalSymlinks(path)
+		b, e2 := filepath.EvalSymlinks(filepath.Join(home, ".codecanary", "config.yml"))
+		if e1 == nil && e2 == nil && a == b {
+			return "", fmt.Errorf("the legacy global config is not a repository config")
+		}
+	}
+	return path, nil
+}
+
+// FindConfig returns the config path for the current environment.
+// In GitHub Actions it returns the repo-level .codecanary/config.yml.
+// Otherwise, in order:
+//  1. the personal per-repo config ~/.codecanary/repos/<owner>/<repo>/config.yml
+//     (skipped when the repo has no owner/repo-shaped origin);
+//  2. the repository's own .codecanary/config.yml (or legacy .codecanary.yml),
+//     looked up no further than the git work tree's root;
+//  3. the legacy global ~/.codecanary/config.yml, with a deprecation warning.
+func FindConfig() (string, error) {
+	path, _, err := findConfigSource()
+	return path, err
+}
+
+// findConfigSource is FindConfig that also reports where the config came from.
+func findConfigSource() (string, configSource, error) {
+	if os.Getenv("GITHUB_ACTIONS") != "" {
+		path, err := FindRepoConfig()
+		return path, sourceRepoCI, err
 	}
 
-	// Fall back to legacy global config.
-	// localPath is ~/.codecanary/repos/<owner>/<repo>/config.yml;
-	// walk up from repos/<owner>/<repo>/ to ~/.codecanary/.
-	legacyPath := filepath.Join(filepath.Dir(localPath), "..", "..", "..", "config.yml")
-	if _, err := os.Stat(legacyPath); err == nil {
-		Stderrf(ansiYellow, "Warning: using legacy global config at %s\n", legacyPath)
-		Stderrf(ansiYellow, "  Run `codecanary setup local` to create a per-repo config at %s\n", localPath)
-		return legacyPath, nil
+	localPath, localErr := LocalConfigPath()
+	if localErr == nil {
+		if _, err := os.Stat(localPath); err == nil {
+			return localPath, sourcePersonal, nil
+		}
 	}
 
-	return "", fmt.Errorf("no local config found at %s — run `codecanary setup local`", localPath)
+	if repoPath, err := findLocalRepoConfig(); err == nil {
+		Stderrf(ansiCyan, "Using repository config %s\n", repoPath)
+		return repoPath, sourceRepo, nil
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		legacyPath := filepath.Join(home, ".codecanary", "config.yml")
+		if _, err := os.Stat(legacyPath); err == nil {
+			Stderrf(ansiYellow, "Warning: using legacy global config at %s\n", legacyPath)
+			if localErr == nil {
+				Stderrf(ansiYellow, "  Run `codecanary setup local` to create a per-repo config at %s\n", localPath)
+			}
+			return legacyPath, sourceLegacyGlobal, nil
+		}
+	}
+
+	if localErr != nil {
+		return "", 0, fmt.Errorf("no config found: add .codecanary/config.yml to the repository, or run `codecanary setup local` in a clone with a GitHub origin remote")
+	}
+	return "", 0, fmt.Errorf("no local config found at %s and no .codecanary/config.yml in the repository — run `codecanary setup local`", localPath)
 }

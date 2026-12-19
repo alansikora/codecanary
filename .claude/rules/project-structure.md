@@ -81,6 +81,7 @@ internal/
     reply.go             # Review-thread replies (shared by `codecanary reply` and the fix)
     resolve.go           # Resolving finding threads after a review (`codecanary resolve`; the review token can't)
     docs.go              # Project doc discovery
+    imports.go           # `@path` import expansion for local reviews
     prompt_golden_test.go # Renders corpus fixtures into prompts, diffs vs goldens
     testdata/corpus/     # Frozen review inputs + prompt goldens + SIZES.txt (public PRs only)
   credentials/     # Credential storage (keychain with file fallback)

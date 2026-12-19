@@ -8,7 +8,11 @@ The `--config` flag always takes precedence when provided. Otherwise, config res
 
 **GitHub Actions**: uses the repo-level `.codecanary/config.yml` (walks up from the working directory). Legacy `.codecanary.yml` at repo root is also supported with a deprecation warning.
 
-**Local CLI**: uses `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`). Falls back to the legacy global `~/.codecanary/config.yml` with a deprecation warning. The repo-level `.codecanary/config.yml` is not used locally — it's for CI only.
+**Local CLI**: looks, in order, for (1) the personal per-repo config `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`; skipped when `origin` is not an `owner/repo` remote), (2) the repository's own `.codecanary/config.yml` (a line on stderr names it; the search stops at the root of the git work tree, so a config in a parent directory, or the legacy global file when the clone is under your home directory, is never taken for it, and outside a git repository there is no repository config), (3) the legacy global `~/.codecanary/config.yml`, with a deprecation warning. A local review needs no GitHub remote and never runs `gh`; `-c` overrides the search.
+
+**Trust.** A repository config that was found by searching, as in (2), comes from whoever wrote the repository, so a local review does not honour the keys that choose what runs or where your stored provider secret goes: `claude_path`, `claude_args` (the program and its command line), `api_base`, `api_key_env` (they could send the secret to another host or variable) and `fix.format_command` (a command line). They are cleared and one warning on stderr names those that were set. Pass the file with `-c <path>` to trust it in full. The personal per-repo config, the legacy global config, `-c` and GitHub Actions (which reads the base branch's config) are not restricted.
+
+**Local review state**: `codecanary review` (without `--post`) remembers its findings between runs in `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json`. To keep it elsewhere (a throwaway clone, a temporary `HOME`), pass `--state-dir <dir>` or set `CODECANARY_STATE_DIR`; the flag wins over the variable. The file is then `<dir>/<branch>.json` (slashes in the branch become dashes), the directory is created `0700`, files are `0600`, and a relative path resolves against the working directory at startup. `codecanary signoff` accepts the same flag and variable. `--state-dir` is ignored with a warning under `--post`. The variable is passed through to the reviewer subprocess like any `CODECANARY_*` variable; it holds only a path.
 
 ## Full config reference
 
@@ -377,7 +381,7 @@ Add `review.local.yml` to your `.gitignore` so it is not committed:
 
 ## Project docs auto-discovery
 
-CodeCanary automatically reads `CLAUDE.md` files from the repo root and every ancestor directory of a changed file (so monorepo per-package docs load when a PR touches that package). These are injected into the review prompt as additional context. Per-file cap is 16KB, total cap is 48KB, across up to 10 files.
+CodeCanary automatically reads `CLAUDE.md` files from the repo root and every ancestor directory of a changed file (so monorepo per-package docs load when a PR touches that package). These are injected into the review prompt as additional context. Per-file cap is 16KB, total cap is 48KB, across up to 10 files. In a local review (`codecanary review` without `--post`), `@path` imports are followed too, so a `CLAUDE.md` that only says `@AGENTS.md` loads `AGENTS.md`: paths are relative to the importing file, up to 5 levels deep, ignored inside code blocks and inline code, and only existing files inside the repository count (anything else, such as `@username` or `@~/x`, stays as text). The caps apply to the expanded text. Reviews on pull requests read each file as written and do not follow imports.
 
 ## Path-scoped rules (`.claude/rules/*.md`)
 
