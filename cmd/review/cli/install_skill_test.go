@@ -16,6 +16,7 @@ func TestSkillNeedsUpgrade(t *testing.T) {
 	t.Run("not installed — installed=false", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 		installed, differs, _, err := skillNeedsUpgrade()
 		if err != nil {
@@ -30,6 +31,7 @@ func TestSkillNeedsUpgrade(t *testing.T) {
 	t.Run("in sync — differs=false", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 		dest := filepath.Join(home, ".claude", "skills", "codecanary-fix", "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -55,6 +57,7 @@ func TestSkillNeedsUpgrade(t *testing.T) {
 	t.Run("drifted — differs=true", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 		dest := filepath.Join(home, ".claude", "skills", "codecanary-fix", "SKILL.md")
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -85,6 +88,7 @@ func TestRemoveLegacyLoopSkill(t *testing.T) {
 	t.Run("removes whole directory when it only contains SKILL.md", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 		legacyDir := filepath.Join(home, ".claude", "skills", "codecanary-loop")
 		if err := os.MkdirAll(legacyDir, 0o755); err != nil {
@@ -105,6 +109,7 @@ func TestRemoveLegacyLoopSkill(t *testing.T) {
 	t.Run("keeps directory when other files live alongside SKILL.md", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 		legacyDir := filepath.Join(home, ".claude", "skills", "codecanary-loop")
 		if err := os.MkdirAll(legacyDir, 0o755); err != nil {
@@ -136,6 +141,7 @@ func TestRemoveLegacyLoopSkill(t *testing.T) {
 	t.Run("is a no-op when no legacy install exists", func(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 		// Shouldn't panic, shouldn't error, shouldn't create anything.
 		removeLegacyLoopSkill()
@@ -145,4 +151,81 @@ func TestRemoveLegacyLoopSkill(t *testing.T) {
 			t.Fatalf("expected legacy dir to remain absent, got err=%v", err)
 		}
 	})
+}
+
+// Claude Code reads user skills from $CLAUDE_CONFIG_DIR/skills when the
+// variable is set; every look at the installed skill follows it.
+func TestUserSkillsDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv("CLAUDE_CONFIG_DIR", "")
+		got, err := defaultSkillPath()
+		if want := filepath.Join(home, ".claude", "skills", "codecanary-fix", "SKILL.md"); err != nil || got != want {
+			t.Errorf("defaultSkillPath() = %q, %v; want %q", got, err, want)
+		}
+	})
+
+	t.Run("set", func(t *testing.T) {
+		configDir := filepath.Join(home, ".claude-work")
+		t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+		dest := filepath.Join(configDir, "skills", "codecanary-fix", "SKILL.md")
+		if got, err := defaultSkillPath(); err != nil || got != dest {
+			t.Errorf("defaultSkillPath() = %q, %v; want %q", got, err, dest)
+		}
+
+		// The staleness check (mode, upgrade) reads the copy there, not
+		// the one under ~/.claude.
+		for _, p := range []string{dest, filepath.Join(home, ".claude", "skills", "codecanary-fix", "SKILL.md")} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(dest, []byte("older skill content"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".claude", "skills", "codecanary-fix", "SKILL.md"), []byte(skills.CodecanaryFix()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		installed, differs, path, err := skillNeedsUpgrade()
+		if err != nil || !installed || !differs || path != dest {
+			t.Errorf("skillNeedsUpgrade() = %v, %v, %q, %v; want true, true, %q", installed, differs, path, err, dest)
+		}
+
+		// The legacy cleanup acts in the same directory.
+		legacy := filepath.Join(configDir, "skills", "codecanary-loop", "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(legacy, []byte("stale"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		removeLegacyLoopSkill()
+		if _, err := os.Stat(filepath.Dir(legacy)); !os.IsNotExist(err) {
+			t.Errorf("legacy skill under CLAUDE_CONFIG_DIR not removed: %v", err)
+		}
+	})
+}
+
+// install-skill writes to $CLAUDE_CONFIG_DIR/skills when it is set.
+func TestInstallSkill_ClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configDir := filepath.Join(home, ".claude-work")
+	t.Setenv("CLAUDE_CONFIG_DIR", configDir)
+	for _, name := range []string{"dest", "print", "force", "post-upgrade"} {
+		f := installSkillCmd.Flags().Lookup(name)
+		t.Cleanup(func() { _ = f.Value.Set(f.DefValue); f.Changed = false })
+	}
+	if err := installSkillCmd.RunE(installSkillCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(configDir, "skills", "codecanary-fix", "SKILL.md"))
+	if err != nil || string(got) != skills.CodecanaryFix() {
+		t.Errorf("skill under CLAUDE_CONFIG_DIR: err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude")); !os.IsNotExist(err) {
+		t.Errorf("~/.claude was written: %v", err)
+	}
 }
