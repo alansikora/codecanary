@@ -8,7 +8,9 @@ The `--config` flag always takes precedence when provided. Otherwise, config res
 
 **GitHub Actions**: uses the repo-level `.codecanary/config.yml` (walks up from the working directory). Legacy `.codecanary.yml` at repo root is also supported with a deprecation warning.
 
-**Local CLI**: looks, in order, for (1) the personal per-repo config `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`; skipped when `origin` is not an `owner/repo` remote), (2) the repository's own `.codecanary/config.yml` (a line on stderr names it), (3) the legacy global `~/.codecanary/config.yml`, with a deprecation warning. A local review needs no GitHub remote and never runs `gh`; `-c` overrides the search.
+**Local CLI**: looks, in order, for (1) the personal per-repo config `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`; skipped when `origin` is not an `owner/repo` remote), (2) the repository's own `.codecanary/config.yml` (a line on stderr names it; the search stops at the root of the git work tree, so a config in a parent directory, or the legacy global file when the clone is under your home directory, is never taken for it, and outside a git repository there is no repository config), (3) the legacy global `~/.codecanary/config.yml`, with a deprecation warning. A local review needs no GitHub remote and never runs `gh`; `-c` overrides the search.
+
+**Trust.** A repository config that was found by searching, as in (2), comes from whoever wrote the repository, so a local review does not honour the keys that choose what runs or where your stored provider secret goes: `claude_path`, `claude_args` (the program and its command line), `api_base`, `api_key_env` (they could send the secret to another host or variable) and `fix.format_command` (a command line). They are cleared and one warning on stderr names those that were set. Pass the file with `-c <path>` to trust it in full. The personal per-repo config, the legacy global config, `-c` and GitHub Actions (which reads the base branch's config) are not restricted.
 
 ## Full config reference
 
