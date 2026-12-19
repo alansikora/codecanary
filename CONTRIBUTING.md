@@ -26,6 +26,17 @@ Tests exist for config, findings, formatting, and triage. Be careful with refact
 
 CI runs the tests on `ubuntu-latest` (after `scripts/setup-bwrap.sh`), so a test that passes on macOS can still fail in CI. This is most common with sandbox (bubblewrap) tests and anything that checks for `/tmp`: on macOS, `t.TempDir()` isn't under `/tmp`. For user-facing messages, assert the whole rendered string rather than a substring.
 
+## Running the end-to-end check
+
+`scripts/e2e-local-gate.sh` walks the local review as a pre-push gate with a real model: it makes a fixture repository, clones it (so `origin` is a local path), plants one wrong line in an uncommitted change, and checks that the review finds it, that `codecanary refuse` records a refusal, that after the fix the next round is clean and approves the tree, and that `codecanary approved` exits 0 for the committed tree and 1 for another. It calls the model a few times, so it is not part of `go test` or CI: run it by hand before a release that touches the local flow.
+
+```sh
+scripts/e2e-local-gate.sh                                   # builds ./cmd/review, models default to haiku
+CODECANARY_BIN=./codecanary E2E_REVIEW_MODEL=sonnet scripts/e2e-local-gate.sh
+```
+
+It needs `git`, `claude` (logged in) and `python3` (to read the JSON). Every `codecanary` call runs under `env -i` with a PATH of links to `git`, `claude` and a few tools (never `gh`), a fresh HOME and `CLAUDE_CONFIG_DIR` passed through. When the Claude CLI's login is not reachable that way (on macOS it can live in the keychain, which a fresh HOME hides: the review fails with "Not logged in"), set `E2E_REAL_HOME=1`. It prints one PASS/FAIL line per assertion and the reviewed tree hash, exits non-zero on any failure (printing the raw output of the failing step), and removes its temp directories unless `E2E_KEEP=1`. Model answers vary, so it asserts on counts, flags and exit codes, never on wording.
+
 ## Architecture
 
 ### Core principle: adapters keep the engine agnostic
