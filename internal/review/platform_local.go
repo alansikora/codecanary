@@ -112,7 +112,7 @@ func (l *LocalPlatform) LoadRules(_ *PRData, configPath string) (*RuleSources, e
 	if err != nil {
 		return nil, err
 	}
-	return &RuleSources{Config: cfg, Root: root}, nil
+	return &RuleSources{Config: cfg, Root: root, FollowImports: true}, nil
 }
 
 // SetRunStatus is a no-op: there is no commit status locally.

@@ -35,12 +35,14 @@ func ReadProjectDocs(prFiles []string) map[string]string {
 	if err != nil {
 		return map[string]string{}
 	}
-	return readProjectDocsFrom(root, prFiles)
+	return readProjectDocsFrom(root, prFiles, false)
 }
 
 // readProjectDocsFrom is the testable core of ReadProjectDocs. It resolves all
-// candidate paths relative to root, which must be an absolute path.
-func readProjectDocsFrom(root string, prFiles []string) map[string]string {
+// candidate paths relative to root, which must be an absolute path. With
+// followImports, `@path` imports in each doc are expanded (see expandImports)
+// before the size caps apply; without it the doc is read as it is.
+func readProjectDocsFrom(root string, prFiles []string, followImports bool) map[string]string {
 	docs := make(map[string]string)
 
 	// Candidate paths in load order: repo root first, then ancestors from
@@ -70,6 +72,9 @@ func readProjectDocsFrom(root string, prFiles []string) map[string]string {
 			continue
 		}
 		content := string(data)
+		if followImports {
+			content = expandImports(root, relPath, content, maxDocBytes)
+		}
 		if len(content) > maxDocBytes {
 			content = content[:maxDocBytes] + "\n... (truncated)"
 		}
