@@ -655,6 +655,8 @@ func run(opts RunOptions, published *bool) (err error) {
 		StillOpen:  stillOpenFindings,
 		Questions:  questions,
 		SHA:        headSHA,
+		Tree:       pr.TreeSHA,
+		MergeBase:  pr.MergeBaseSHA,
 		RoundLimit: roundLimit,
 	}
 	if !rctx.Coverage.IsEmpty() {

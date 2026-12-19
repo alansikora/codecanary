@@ -84,6 +84,12 @@ type PRData struct {
 	FullDiff     string // unfiltered diff for finding validation (set by prepareReview)
 	Files        []string
 	FileContents map[string]string // path -> full file content
+
+	// Local mode only (empty for a PR): TreeSHA is the git tree of the
+	// working tree that was reviewed (see WorkingTreeSnapshot) and
+	// MergeBaseSHA the commit it was diffed against.
+	TreeSHA      string
+	MergeBaseSHA string
 }
 
 // ValidationDiff returns the unfiltered diff for finding validation. When
