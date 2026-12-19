@@ -23,7 +23,7 @@ intent:
   enabled: true
 `
 
-// localRepo builds a repository with a main branch and a feature branch one
+// inputsRepo builds a repository with a main branch and a feature branch one
 // commit ahead, writes configYAML to .codecanary/config.yml, chdirs into it
 // and returns the local diff against main. HOME is a temp dir so no state or
 // global config leaks in.

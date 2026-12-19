@@ -1,11 +1,12 @@
 package cli
 
 import (
-	"github.com/spf13/pflag"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/pflag"
 )
 
 func TestReviewPostRejectsLocalOnlyFlags(t *testing.T) {
