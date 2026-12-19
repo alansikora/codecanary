@@ -101,6 +101,10 @@ var reviewCmd = &cobra.Command{
 		}
 
 		// Local mode — default. A PR number argument is ignored: local is local.
+		// A local run's failure is a review outcome (findings, a partial
+		// read, a moved tree), not a usage error: keep the flag list out
+		// of a gate's log.
+		cmd.SilenceUsage = true
 		if replyOnly {
 			review.Stderrf(review.ColorYellow, "Warning: --reply-only ignored in local mode\n")
 			replyOnly = false
