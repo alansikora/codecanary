@@ -135,7 +135,7 @@ type reviewContext struct {
 // records in Coverage which files the prompt does not show in full. Both the PR and local paths use this.
 func prepareReview(pr *PRData, rules *RuleSources, tier *Tier) (*reviewContext, error) {
 	cfg := rules.Config
-	projectDocs := readProjectDocsFrom(rules.Root, pr.Files)
+	projectDocs := readProjectDocsFrom(rules.Root, pr.Files, rules.FollowImports)
 	ctxFiles, err := readContextFiles(rules.Root, cfg, pr.Files, tier, cfg.EffectiveMaxFileSize())
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func prepareReview(pr *PRData, rules *RuleSources, tier *Tier) (*reviewContext, 
 			projectDocs[k] = v
 		}
 	}
-	for k, v := range readClaudeRulesFrom(rules.Root, pr.Files) {
+	for k, v := range readClaudeRulesFrom(rules.Root, pr.Files, rules.FollowImports) {
 		if _, exists := projectDocs[k]; exists {
 			// Namespaces normally differ (.claude/rules/ vs CLAUDE.md paths);
 			// guard anyway so a rule can never silently clobber a project doc.

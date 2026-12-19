@@ -377,7 +377,7 @@ Add `review.local.yml` to your `.gitignore` so it is not committed:
 
 ## Project docs auto-discovery
 
-CodeCanary automatically reads `CLAUDE.md` files from the repo root and every ancestor directory of a changed file (so monorepo per-package docs load when a PR touches that package). These are injected into the review prompt as additional context. Per-file cap is 16KB, total cap is 48KB, across up to 10 files.
+CodeCanary automatically reads `CLAUDE.md` files from the repo root and every ancestor directory of a changed file (so monorepo per-package docs load when a PR touches that package). These are injected into the review prompt as additional context. Per-file cap is 16KB, total cap is 48KB, across up to 10 files. In a local review (`codecanary review` without `--post`), `@path` imports are followed too, so a `CLAUDE.md` that only says `@AGENTS.md` loads `AGENTS.md`: paths are relative to the importing file, up to 5 levels deep, ignored inside code blocks and inline code, and only existing files inside the repository count (anything else, such as `@username` or `@~/x`, stays as text). The caps apply to the expanded text. Reviews on pull requests read each file as written and do not follow imports.
 
 ## Path-scoped rules (`.claude/rules/*.md`)
 

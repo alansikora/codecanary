@@ -70,7 +70,7 @@ func TestReadRepoFileSymlinks(t *testing.T) {
 	must(os.Symlink("AGENTS.md", filepath.Join(repo, "CLAUDE.md")))
 	must(os.MkdirAll(filepath.Join(repo, ".claude"), 0o755))
 	must(os.Symlink(secret, filepath.Join(repo, ".claude", "CLAUDE.md")))
-	docs := readProjectDocsFrom(repo, []string{"real.go"})
+	docs := readProjectDocsFrom(repo, []string{"real.go"}, false)
 	if docs["CLAUDE.md"] != "Use tabs." {
 		t.Errorf("CLAUDE.md -> AGENTS.md should load, got %q", docs["CLAUDE.md"])
 	}
