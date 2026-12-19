@@ -56,6 +56,9 @@ const (
 type UnreadFile struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	// Partial is false for binary and ignored files: they are policy, and
+	// do not make the review partial.
+	Partial bool `json:"partial"`
 }
 
 // Partial reports whether the reviewer did not read the whole change: a
@@ -68,7 +71,7 @@ type UnreadFile struct {
 // listed at all: its diff, the link target, is its whole content.
 func (c *ReviewCoverage) Partial() bool {
 	for _, u := range c.Unread() {
-		if unreadIsPartial(u.Reason) {
+		if u.Partial {
 			return true
 		}
 	}
@@ -110,7 +113,7 @@ func (c *ReviewCoverage) Unread() []UnreadFile {
 
 	out := make([]UnreadFile, 0, len(reason))
 	for f, r := range reason {
-		out = append(out, UnreadFile{Path: f, Reason: r})
+		out = append(out, UnreadFile{Path: f, Reason: r, Partial: unreadIsPartial(r)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out

@@ -159,7 +159,7 @@ func TestMultiPassOneFileTooLargeIsOneCall(t *testing.T) {
 	if !errors.As(err, &partial) {
 		t.Fatalf("Run = %v, want a PartialReviewError", err)
 	}
-	if want := []UnreadFile{{Path: "big.go", Reason: UnreadDiffTruncated}}; !reflect.DeepEqual(partial.Unread, want) {
+	if want := []UnreadFile{{Path: "big.go", Reason: UnreadDiffTruncated, Partial: true}}; !reflect.DeepEqual(partial.Unread, want) {
 		t.Errorf("unread = %+v, want %+v", partial.Unread, want)
 	}
 	if len(r.model.prompts) != 1 {
@@ -369,7 +369,7 @@ func TestMultiPassFailsWhenOneFileCannotBeReadWhole(t *testing.T) {
 			if isRunFailure(err) {
 				t.Error("a partial review is a finished review, not a run failure")
 			}
-			want := []UnreadFile{{Path: "big.go", Reason: UnreadDiffTruncated}}
+			want := []UnreadFile{{Path: "big.go", Reason: UnreadDiffTruncated, Partial: true}}
 			if !reflect.DeepEqual(partial.Unread, want) {
 				t.Errorf("unread = %+v, want %+v", partial.Unread, want)
 			}
@@ -398,7 +398,7 @@ func TestMultiPassFailedPassLeavesItsFilesUnread(t *testing.T) {
 	pass2 := filesInPrompt(r.model.prompts[1])
 	var want []UnreadFile
 	for _, f := range pass2 {
-		want = append(want, UnreadFile{Path: f, Reason: UnreadPassFailed})
+		want = append(want, UnreadFile{Path: f, Reason: UnreadPassFailed, Partial: true})
 	}
 	if !reflect.DeepEqual(partial.Unread, want) {
 		t.Errorf("unread = %+v, want pass 2's files %+v", partial.Unread, want)
@@ -462,7 +462,7 @@ func TestMultiPassUnreadableTruncatedAnswerIsPartial(t *testing.T) {
 	if !errors.As(err, &partial) {
 		t.Fatalf("Run = %v, want a PartialReviewError", err)
 	}
-	if want := []UnreadFile{{Path: "a.go", Reason: UnreadAnswerTruncated}}; !reflect.DeepEqual(partial.Unread, want) {
+	if want := []UnreadFile{{Path: "a.go", Reason: UnreadAnswerTruncated, Partial: true}}; !reflect.DeepEqual(partial.Unread, want) {
 		t.Errorf("unread = %+v, want %+v", partial.Unread, want)
 	}
 }
@@ -497,7 +497,7 @@ func TestMultiPassSalvagedTruncatedPassIsPartial(t *testing.T) {
 	}
 	var want []UnreadFile
 	for _, f := range pass2 {
-		want = append(want, UnreadFile{Path: f, Reason: UnreadAnswerTruncated})
+		want = append(want, UnreadFile{Path: f, Reason: UnreadAnswerTruncated, Partial: true})
 	}
 	if !reflect.DeepEqual(partial.Unread, want) {
 		t.Errorf("unread = %+v, want pass 2's files %+v", partial.Unread, want)
@@ -525,7 +525,7 @@ func TestMultiPassSalvagedTruncatedSingleCallIsPartial(t *testing.T) {
 	if len(r.model.prompts) != 1 {
 		t.Fatalf("review calls = %d, want 1", len(r.model.prompts))
 	}
-	want := []UnreadFile{{Path: "a.go", Reason: UnreadAnswerTruncated}, {Path: "b.go", Reason: UnreadAnswerTruncated}}
+	want := []UnreadFile{{Path: "a.go", Reason: UnreadAnswerTruncated, Partial: true}, {Path: "b.go", Reason: UnreadAnswerTruncated, Partial: true}}
 	if !reflect.DeepEqual(partial.Unread, want) {
 		t.Errorf("unread = %+v, want %+v", partial.Unread, want)
 	}
@@ -621,11 +621,11 @@ func TestCoverageUnreadAndPartial(t *testing.T) {
 		symlinks:      []string{"link"},
 	}
 	want := []UnreadFile{
-		{"cut.go", UnreadDiffTruncated},
-		{"go.sum", UnreadIgnored},
-		{"huge.go", UnreadContentsTooLarge},
-		{"logo.png", UnreadBinary},
-		{"lost.go", UnreadPassFailed},
+		{"cut.go", UnreadDiffTruncated, true},
+		{"go.sum", UnreadIgnored, false},
+		{"huge.go", UnreadContentsTooLarge, true},
+		{"logo.png", UnreadBinary, false},
+		{"lost.go", UnreadPassFailed, true},
 	}
 	if got := c.Unread(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Unread = %+v, want %+v", got, want)

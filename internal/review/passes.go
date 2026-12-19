@@ -315,7 +315,7 @@ func (e *PartialReviewError) Error() string {
 func partialUnread(c *ReviewCoverage) []UnreadFile {
 	var out []UnreadFile
 	for _, u := range c.Unread() {
-		if unreadIsPartial(u.Reason) {
+		if u.Partial {
 			out = append(out, u)
 		}
 	}
