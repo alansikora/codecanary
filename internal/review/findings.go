@@ -55,8 +55,9 @@ type ReviewResult struct {
 	// MergeBase is the commit a local review diffed that tree against;
 	// empty for a pull request.
 	MergeBase string `json:"merge_base,omitempty"`
-	// BaseBranch, Complete, Unread and Approved are set by a local review
-	// only (LocalPlatform.Publish) and absent from a pull request's JSON.
+	// BaseBranch, Complete, Unread, Approved, Refusals and RefusalsAccepted
+	// are set by a local review only (LocalPlatform.Publish) and absent from
+	// a pull request's JSON.
 	//
 	// BaseBranch is the branch the merge-base was taken from.
 	BaseBranch string `json:"base_branch,omitempty"`
@@ -73,6 +74,12 @@ type ReviewResult struct {
 	// (it moved while the review ran, or no snapshot of it could be taken);
 	// "" when the tree is not the reason.
 	treeNote string
+	// Refusals holds, by fix_ref, the author's refusal of an open finding
+	// and the reviewer's verdict on it (held, or not yet judged).
+	Refusals map[string]Refusal `json:"refusals,omitempty"`
+	// RefusalsAccepted lists the findings closed because a review accepted
+	// their refusal (see refuse.go).
+	RefusalsAccepted []Waiver `json:"refusals_accepted,omitempty"`
 	// Coverage lists changed files the review did not see in full; nil when
 	// every file was reviewed with its full contents.
 	Coverage *ReviewCoverage `json:"coverage,omitempty"`

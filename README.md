@@ -120,6 +120,7 @@ Same required-check config works for both paths: the bot satisfies the check on 
 | `codecanary checks [pr-number]` | Report a PR's required checks other than CodeCanary's own; `--watch` waits until they pass or one fails |
 | `codecanary fix <pr-number>` | Apply or refute a PR's open findings and push the fix — run by the workflow's `fix` job when `fix.enabled` is set (see [fixing findings in CI](#fixing-findings-in-ci)) |
 | `codecanary signoff` | Post a `CodeCanary / review` commit status from the last local review (see [gating merges](#gating-merges-on-clean-reviews)) |
+| `codecanary refuse <finding> --reason <text>` | Refuse a finding of the last local review; the next review judges the reason (see [refusing a finding locally](docs/configuration.md#refusing-a-finding-locally)) |
 | `codecanary approved [tree-ish]` | Exit 0 when a local review kept on this machine approved the tree (offline; see [approving a tree](docs/configuration.md#approving-a-tree-for-a-pre-push-gate)) |
 | `codecanary install-skill` | Install the `codecanary-fix` Claude Code skill |
 | `codecanary setup [local\|github]` | Interactive setup wizard |

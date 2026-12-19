@@ -21,6 +21,7 @@ cmd/
       mode.go      # codecanary mode — detect which loop the codecanary-fix skill runs (JSON is load-bearing)
       signoff.go   # codecanary signoff — post the commit status from the latest local review
       approved.go  # codecanary approved [tree-ish] — offline: did a local review approve this tree?
+      refuse.go    # codecanary refuse <finding> --reason — refuse a local finding
       costs.go     # codecanary costs — usage summary from a review run
       upgrade.go   # codecanary upgrade — self-update, then offer a skill refresh
       install_skill.go # codecanary install-skill — write embedded Claude skill to disk
@@ -75,6 +76,7 @@ internal/
     repo.go              # Git repo helpers shared across flows (repo root)
     state.go             # Local state persistence
     approval.go          # Local approval records (<state dir>/approvals/<tree>.json)
+    refuse.go            # Local refusals: stored in state, judged by triage as replies
     # CI fix cycle (codecanary fix)
     fix.go               # RunFix() + FixPlatform interface, loop limits
     fix_prompt.go        # Fix prompt + disposition parsing (applied/refuted/skipped)

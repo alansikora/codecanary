@@ -14,8 +14,9 @@ type ReviewPlatform interface {
 	ExcludedAuthor(threads []ReviewThread) string
 
 	// HandleResolutions processes triage results. On GitHub this resolves
-	// threads and posts acknowledgment replies. Locally this is a no-op
-	// (the caller removes resolved findings from state).
+	// threads and posts acknowledgment replies. Locally it waives a finding
+	// whose refusal triage accepted (the caller removes findings resolved
+	// by code from state).
 	HandleResolutions(threads []ReviewThread, fixed []fixedThread)
 
 	// Publish outputs the review results. On GitHub this posts review
@@ -80,7 +81,8 @@ type ReviewPlatform interface {
 
 	// AnswerRejectedReplies answers, once, each author reply triage did not
 	// accept (resolve_accepted_replies). On GitHub a reply on the thread;
-	// locally a no-op. rejected carries the evaluator's rationale.
+	// locally the refusal is held with the rationale. rejected carries the
+	// evaluator's rationale.
 	AnswerRejectedReplies(threads []ReviewThread, rejected []fixedThread)
 }
 

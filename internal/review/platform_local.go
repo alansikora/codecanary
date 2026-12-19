@@ -25,12 +25,18 @@ type LocalPlatform struct {
 	cfg           *ReviewConfig // its config (LoadRules)
 	approve       bool          // Publish found the review approves pr.TreeSHA
 	moved         *TreeMovedError
+	// openCount is how many of savedFindings are open findings; the rest
+	// are the waived ones, loaded as threads so they stay known issues.
+	openCount int
+	refusals  map[string]Refusal // by fix_ref: refusals of open findings, verdicts of this round included
+	waived    []Waiver           // waived findings, those this round accepted included
 }
 
 func (l *LocalPlatform) LoadPreviousFindings() ([]ReviewThread, string, int) {
 	l.savedFindings = nil
 	l.previousTree, l.previousBase = "", ""
 	l.carried, l.lastRef = nil, 0
+	l.openCount, l.refusals, l.waived = 0, map[string]Refusal{}, nil
 	state, err := l.State.Load(l.Branch)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not load local state: %v\n", err)
@@ -40,11 +46,29 @@ func (l *LocalPlatform) LoadPreviousFindings() ([]ReviewThread, string, int) {
 	}
 
 	fmt.Fprintf(os.Stderr, "Found previous local review at %s (%d findings)\n", shortSHA(state.SHA), len(state.Findings))
-	l.savedFindings = state.Findings
 	l.previousTree, l.previousBase = state.Tree, state.MergeBase
 	l.carried = state.Unread
-	l.lastRef = max(state.LastRef, len(state.Findings), highestFixRef(state.Findings))
-	threads := findingsToKnownIssues(state.Findings)
+	l.waived = state.Waived
+
+	// Open findings first, then the waived ones: a refusal is the author's
+	// reply on its finding's thread (refusalReplies), so triage judges it,
+	// and carries a waiver forward, as it does on a pull request.
+	l.openCount = len(state.Findings)
+	l.savedFindings = slices.Clone(state.Findings)
+	for _, w := range state.Waived {
+		l.savedFindings = append(l.savedFindings, w.Finding)
+	}
+	threads := findingsToKnownIssues(l.savedFindings)
+	for i, f := range state.Findings {
+		if r, ok := state.Refusals[f.FixRef]; ok {
+			l.refusals[f.FixRef] = r
+			threads[i].Replies = refusalReplies(r)
+		}
+	}
+	for i, w := range state.Waived {
+		threads[l.openCount+i].Replies = refusalReplies(w.Refusal)
+	}
+	l.lastRef = max(state.LastRef, len(state.Findings), highestFixRef(l.savedFindings))
 	return threads, state.SHA, l.lastRef
 }
 
@@ -75,8 +99,43 @@ func (l *LocalPlatform) ExcludedAuthor(_ []ReviewThread) string {
 	return "" // no author to exclude in local mode
 }
 
-func (l *LocalPlatform) HandleResolutions(_ []ReviewThread, _ []fixedThread) {
-	// No-op: resolved findings are removed from state by the caller.
+// HandleResolutions records the verdict on pending refusals: a refusal
+// triage accepted (dismissed, acknowledged, rebutted) waives its finding.
+// Findings resolved by a code change are removed from state by the caller.
+func (l *LocalPlatform) HandleResolutions(_ []ReviewThread, fixed []fixedThread) {
+	for _, f := range fixed {
+		r, ok := l.pendingRefusal(f.Index)
+		if !ok || isTrueResolution(f.Reason) {
+			continue
+		}
+		finding := l.savedFindings[f.Index]
+		r.Verdict, r.Kind, r.Rationale = RefusalAccepted, f.Reason, f.Rationale
+		delete(l.refusals, finding.FixRef)
+		finding.Status = ""
+		l.waived = append(l.waived, Waiver{Finding: finding, Refusal: r})
+	}
+}
+
+// pendingRefusal returns the refusal no review has judged yet on the open
+// finding at thread index i.
+func (l *LocalPlatform) pendingRefusal(i int) (Refusal, bool) {
+	if i < 0 || i >= l.openCount {
+		return Refusal{}, false
+	}
+	r, ok := l.refusals[l.savedFindings[i].FixRef]
+	return r, ok && r.Verdict == ""
+}
+
+// isWaived reports whether f is a waived finding.
+func (l *LocalPlatform) isWaived(f Finding) bool {
+	return slices.ContainsFunc(l.waived, func(w Waiver) bool { return w.Finding.FixRef == f.FixRef })
+}
+
+// stillOpen drops the waived findings from the engine's still-open list:
+// triage keeps a finding whose reply it accepted open, as it does on a pull
+// request, and locally an accepted refusal closes it.
+func (l *LocalPlatform) stillOpen(findings []Finding) []Finding {
+	return slices.DeleteFunc(slices.Clone(findings), l.isWaived)
 }
 
 func (l *LocalPlatform) Publish(result *ReviewResult, pr *PRData, _ []ReviewThread, _ []fixedThread) error {
@@ -96,6 +155,9 @@ func (l *LocalPlatform) Publish(result *ReviewResult, pr *PRData, _ []ReviewThre
 // open blocking finding (the commit-status rule, CommitStatusForFindings),
 // and the working tree unchanged since the review took its snapshot.
 func (l *LocalPlatform) settle(result *ReviewResult, pr *PRData) {
+	result.StillOpen = l.stillOpen(result.StillOpen)
+	result.RefusalsAccepted = l.waived
+	result.Refusals = l.openRefusals(result.StillOpen)
 	prefix := fixRefPrefix(0)
 	for i := range result.Findings {
 		l.lastRef++
@@ -128,8 +190,23 @@ func (l *LocalPlatform) settle(result *ReviewResult, pr *PRData) {
 	result.Approved = &approved
 }
 
+// openRefusals returns the refusals of the given open findings, nil when
+// there are none.
+func (l *LocalPlatform) openRefusals(open []Finding) map[string]Refusal {
+	var out map[string]Refusal
+	for _, f := range open {
+		if r, ok := l.refusals[f.FixRef]; ok {
+			if out == nil {
+				out = make(map[string]Refusal)
+			}
+			out[f.FixRef] = r
+		}
+	}
+	return out
+}
+
 func (l *LocalPlatform) SaveState(result *ReviewResult, stillOpen []Finding, _ bool) error {
-	allFindings := combineFindings(stillOpen, result.Findings)
+	allFindings := combineFindings(l.stillOpen(stillOpen), result.Findings)
 
 	if err := l.State.Save(l.Branch, &LocalState{
 		SHA:       result.SHA,
@@ -139,12 +216,14 @@ func (l *LocalPlatform) SaveState(result *ReviewResult, stillOpen []Finding, _ b
 		Findings:  allFindings,
 		Unread:    partialUnread(result.Coverage),
 		LastRef:   l.lastRef,
+		Refusals:  l.openRefusals(allFindings),
+		Waived:    l.waived,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not save local state: %v\n", err)
 	}
 
 	if l.approve {
-		rec := newApprovalRecord(result, l.pr, ExtractIntent(l.pr, l.cfg), l.Version)
+		rec := newApprovalRecord(result, l.pr, ExtractIntent(l.pr, l.cfg), l.Version, l.waived)
 		if err := l.State.SaveApproval(rec); err != nil {
 			return fmt.Errorf("recording the approval of tree %s: %w", rec.Tree, err)
 		}
@@ -285,6 +364,10 @@ func (l *LocalPlatform) LoadRules(pr *PRData, configPath string) (*RuleSources, 
 	if err != nil {
 		return nil, err
 	}
+	// Locally an accepted reply closes its finding, as resolve_accepted_replies
+	// does on GitHub, and a rejected one keeps the reviewer's reason: the
+	// reply prompts ask for it in that mode. Only refusals are replies here.
+	cfg.ResolveAcceptedReplies = true
 	l.cfg = cfg
 	root, err := os.Getwd()
 	if err != nil {
@@ -308,5 +391,16 @@ func (l *LocalPlatform) PublishGate(_ string, blockers []string) error {
 	return errors.New("not reviewed: " + strings.Join(blockers, "; "))
 }
 
-// AnswerRejectedReplies is a no-op: local findings have no threads.
-func (l *LocalPlatform) AnswerRejectedReplies(_ []ReviewThread, _ []fixedThread) {}
+// AnswerRejectedReplies holds each pending refusal triage did not accept:
+// the finding stays open and blocking, with the reviewer's reason, and the
+// refusal is not judged again until the author refuses anew.
+func (l *LocalPlatform) AnswerRejectedReplies(_ []ReviewThread, rejected []fixedThread) {
+	for _, f := range rejected {
+		r, ok := l.pendingRefusal(f.Index)
+		if !ok {
+			continue
+		}
+		r.Verdict, r.Rationale = RefusalHeld, f.Rationale
+		l.refusals[l.savedFindings[f.Index].FixRef] = r
+	}
+}

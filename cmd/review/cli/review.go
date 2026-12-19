@@ -126,7 +126,7 @@ var reviewCmd = &cobra.Command{
 			return fmt.Errorf("local diff failed: %w", err)
 		}
 		if intentFile != "" {
-			text, err := readIntentFile(intentFile, cmd.InOrStdin())
+			text, err := readFlagFile("--intent-file", intentFile, cmd.InOrStdin())
 			if err != nil {
 				return err
 			}
@@ -161,8 +161,9 @@ var reviewCmd = &cobra.Command{
 	},
 }
 
-// readIntentFile returns the text of path, or of stdin when path is "-".
-func readIntentFile(path string, stdin io.Reader) (string, error) {
+// readFlagFile returns the text of the file a flag names, or of stdin when
+// path is "-". Errors name the flag.
+func readFlagFile(flag, path string, stdin io.Reader) (string, error) {
 	var data []byte
 	var err error
 	if path == "-" {
@@ -171,7 +172,7 @@ func readIntentFile(path string, stdin io.Reader) (string, error) {
 		data, err = os.ReadFile(path)
 	}
 	if err != nil {
-		return "", fmt.Errorf("--intent-file: %w", err)
+		return "", fmt.Errorf("%s: %w", flag, err)
 	}
 	return string(data), nil
 }

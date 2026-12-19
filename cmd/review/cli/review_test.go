@@ -29,8 +29,8 @@ func TestReviewPostRejectsLocalOnlyFlags(t *testing.T) {
 	}
 }
 
-func TestReadIntentFile(t *testing.T) {
-	got, err := readIntentFile("-", strings.NewReader("## Intent\nFrom stdin.\n"))
+func TestReadFlagFile(t *testing.T) {
+	got, err := readFlagFile("--intent-file", "-", strings.NewReader("## Intent\nFrom stdin.\n"))
 	if err != nil || got != "## Intent\nFrom stdin.\n" {
 		t.Errorf("stdin: %q, %v", got, err)
 	}
@@ -38,10 +38,10 @@ func TestReadIntentFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("From a file."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := readIntentFile(path, nil); err != nil || got != "From a file." {
+	if got, err := readFlagFile("--intent-file", path, nil); err != nil || got != "From a file." {
 		t.Errorf("file: %q, %v", got, err)
 	}
-	if _, err := readIntentFile(filepath.Join(t.TempDir(), "missing.md"), nil); err == nil || !strings.HasPrefix(err.Error(), "--intent-file: ") {
+	if _, err := readFlagFile("--intent-file", filepath.Join(t.TempDir(), "missing.md"), nil); err == nil || !strings.HasPrefix(err.Error(), "--intent-file: ") {
 		t.Errorf("missing file error = %v", err)
 	}
 }

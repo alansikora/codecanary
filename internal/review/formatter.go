@@ -105,7 +105,7 @@ func FormatMarkdown(result *ReviewResult) string {
 	for _, f := range result.Findings {
 		b.WriteString("\n---\n\n")
 		icon := severityIcon(f.Severity)
-		fmt.Fprintf(&b, "### %s `%s` in `%s:%d`\n", icon, f.ID, f.File, f.Line)
+		fmt.Fprintf(&b, "### %s `%s` in `%s:%d`%s\n", icon, f.ID, f.File, f.Line, markdownFixRef(f))
 		fmt.Fprintf(&b, "**%s**\n\n", f.Title)
 		fmt.Fprintf(&b, "%s\n", f.Description)
 
@@ -114,6 +114,7 @@ func FormatMarkdown(result *ReviewResult) string {
 		}
 
 	}
+	b.WriteString(markdownRefusals(result))
 
 	b.WriteString(formatOpenQuestions(result.Questions))
 	b.WriteString(renderCoverageNote(result.Coverage))
@@ -367,9 +368,13 @@ func FormatTerminal(result *ReviewResult) string {
 	// Still-open findings from previous reviews.
 	for _, f := range result.StillOpen {
 		writeTerminalFinding(&b, &f, colors)
+		if r, ok := result.Refusals[f.FixRef]; ok {
+			fmt.Fprintf(&b, "  %s\n", applyStyle(colors, ansiYellow, refusalLine(r)))
+		}
 		b.WriteString(sep)
 		b.WriteString("\n")
 	}
+	writeTerminalWaived(&b, result.RefusalsAccepted, colors)
 
 	writeTerminalOpenQuestions(&b, result.Questions, colors)
 	writeTerminalCoverage(&b, result.Coverage, colors)
@@ -382,6 +387,78 @@ func FormatTerminal(result *ReviewResult) string {
 	}
 
 	return b.String()
+}
+
+// markdownFixRef is a finding's fix_ref as its Markdown heading shows it.
+func markdownFixRef(f Finding) string {
+	if f.FixRef == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (`%s`)", f.FixRef)
+}
+
+// refusalLine is the line shown under an open finding the author refused:
+// the reason and, when a review judged it, why the finding was kept open.
+func refusalLine(r Refusal) string {
+	line := "Refused: " + oneLine(r.Reason)
+	switch {
+	case r.Verdict == RefusalHeld && r.Rationale != "":
+		line += " — held by the reviewer: " + oneLine(r.Rationale)
+	case r.Verdict == RefusalHeld:
+		line += " — held by the reviewer"
+	default:
+		line += " — not judged yet"
+	}
+	return line
+}
+
+// waiverLine is one waived finding: what it was, the refusal, and why the
+// reviewer accepted it.
+func waiverLine(w Waiver) string {
+	f := w.Finding
+	line := fmt.Sprintf("%s %s (%s:%d) %s — refused: %s", f.FixRef, f.ID, f.File, f.Line, oneLine(f.Title), oneLine(w.Refusal.Reason))
+	if w.Refusal.Rationale != "" {
+		line += " — accepted: " + oneLine(w.Refusal.Rationale)
+	}
+	return line
+}
+
+// oneLine joins text onto one line.
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// markdownRefusals renders a local review's still-open findings (with their
+// refusals) and its accepted refusals; "" when there are neither.
+func markdownRefusals(result *ReviewResult) string {
+	var b strings.Builder
+	if result.Approved != nil && len(result.StillOpen) > 0 {
+		fmt.Fprintf(&b, "\n### Still open (%d)\n\n", len(result.StillOpen))
+		for _, f := range result.StillOpen {
+			fmt.Fprintf(&b, "- %s `%s` in `%s:%d`%s: %s\n", severityIcon(f.Severity), f.ID, f.File, f.Line, markdownFixRef(f), oneLine(f.Title))
+			if r, ok := result.Refusals[f.FixRef]; ok {
+				fmt.Fprintf(&b, "  - %s\n", refusalLine(r))
+			}
+		}
+	}
+	if len(result.RefusalsAccepted) > 0 {
+		fmt.Fprintf(&b, "\n### Refusals accepted (%d)\n\n", len(result.RefusalsAccepted))
+		for _, w := range result.RefusalsAccepted {
+			fmt.Fprintf(&b, "- %s\n", waiverLine(w))
+		}
+	}
+	return b.String()
+}
+
+// writeTerminalWaived lists a local review's accepted refusals.
+func writeTerminalWaived(b *strings.Builder, waived []Waiver, colors bool) {
+	if len(waived) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n  %s\n", applyStyle(colors, ansiBold, fmt.Sprintf("Refusals accepted (%d) — waived, not blocking", len(waived))))
+	for _, w := range waived {
+		fmt.Fprintf(b, "  %s\n", applyStyle(colors, ansiDim, waiverLine(w)))
+	}
 }
 
 // localGateLine is the line a local review ends with: whether it approved
@@ -570,6 +647,9 @@ func writeTerminalFinding(b *strings.Builder, f *Finding, colors bool) {
 	sevLabel := applyStyle(colors, severityColor(f.Severity), f.Severity)
 	findingID := applyStyle(colors, ansiCyan, f.ID)
 	header := fmt.Sprintf("  %s %s  %s", dot, sevLabel, findingID)
+	if f.FixRef != "" {
+		header += "  " + applyStyle(colors, ansiDim, f.FixRef)
+	}
 	if tag := statusTag(f.Status, colors); tag != "" {
 		header += "  " + tag
 	}
