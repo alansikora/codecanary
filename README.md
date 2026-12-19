@@ -63,7 +63,7 @@ codecanary review --post         # same, but also post findings to the PR on Git
 codecanary review --output json  # machine-readable output
 ```
 
-Without `--post`, `codecanary review` is always local: it diffs your branch (with uncommitted changes) against the default branch and keeps state in `~/.codecanary/state/<branch>.json` for incremental re-runs. With `--post`, it fetches the PR from GitHub — pass a number or let it auto-detect from the current branch — and posts findings as review comments.
+Without `--post`, `codecanary review` is always local: it diffs your branch against the default branch, including uncommitted and untracked (non-ignored) changes (`--require-clean` refuses them instead) and keeps state in `~/.codecanary/state/<branch>.json` for incremental re-runs. With `--post`, it fetches the PR from GitHub — pass a number or let it auto-detect from the current branch — and posts findings as review comments.
 
 ### GitHub Actions
 

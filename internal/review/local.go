@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -34,14 +35,19 @@ func FetchLocalDiff(baseBranch string) (*PRData, error) {
 	}
 	mergeBase := strings.TrimSpace(string(mergeBaseOut))
 
-	// Compute diff from merge-base to HEAD.
-	diffOut, err := exec.Command("git", "diff", mergeBase+"..HEAD").Output()
+	// Snapshot the working tree (committed + staged + unstaged + untracked,
+	// minus ignored) and diff the merge-base against it, so the first review
+	// covers everything `git add -A && git commit` would record.
+	tree, err := WorkingTreeSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	diff, err := gitOutput("diff", mergeBase, tree)
 	if err != nil {
 		return nil, fmt.Errorf("computing diff against %s: %w", base, err)
 	}
-	diff := string(diffOut)
 	if diff == "" {
-		return nil, fmt.Errorf("no changes found between %s and HEAD", base)
+		return nil, fmt.Errorf("no changes found between %s and the working tree", base)
 	}
 
 	files := FilesFromDiff(diff)
@@ -61,7 +67,63 @@ func FetchLocalDiff(baseBranch string) (*PRData, error) {
 		HeadBranch: head,
 		Diff:       diff,
 		Files:      files,
+
+		TreeSHA:      tree,
+		MergeBaseSHA: mergeBase,
 	}, nil
+}
+
+// WorkingTreeSnapshot returns the id of a git tree object holding the working
+// tree as `git add -A && git commit` would record it: tracked changes, staged
+// changes, deletions and untracked files that are not ignored. It builds the
+// tree in a temporary index file, so the user's index and working tree are
+// never touched. A clean working tree yields HEAD^{tree}.
+func WorkingTreeSnapshot() (string, error) {
+	dir, err := os.MkdirTemp("", "codecanary-index-")
+	if err != nil {
+		return "", fmt.Errorf("snapshotting working tree: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(dir, "index"))
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Env = env
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("snapshotting working tree: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if _, err := run("read-tree", "HEAD"); err != nil {
+		return "", err
+	}
+	if _, err := run("add", "-A"); err != nil {
+		return "", err
+	}
+	return run("write-tree")
+}
+
+// treeExists reports whether sha names a tree object in the local object store.
+func treeExists(sha string) bool {
+	return validSHA.MatchString(sha) && exec.Command("git", "cat-file", "-e", sha+"^{tree}").Run() == nil
+}
+
+// RequireCleanWorkingTree returns an error listing every uncommitted or
+// untracked (non-ignored) path, in `git status --porcelain` form, when the
+// working tree is not clean.
+func RequireCleanWorkingTree() error {
+	out, err := exec.Command("git", "status", "--porcelain").Output()
+	if err != nil {
+		return fmt.Errorf("git status failed: %w", err)
+	}
+	status := strings.TrimRight(string(out), "\n")
+	if status == "" {
+		return nil
+	}
+	return fmt.Errorf("--require-clean: the working tree has uncommitted or untracked changes (commit, stash or remove them):\n%s", status)
 }
 
 // workingTreeDiff returns uncommitted changes (staged + unstaged) for the

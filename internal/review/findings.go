@@ -49,6 +49,9 @@ type ReviewResult struct {
 	Questions []Finding `json:"questions,omitempty"`
 	Summary   string    `json:"summary"`
 	SHA       string    `json:"sha,omitempty"`
+	// Tree is the git tree of the working tree a local review read; empty
+	// for a PR review.
+	Tree string `json:"tree,omitempty"`
 	// Coverage lists changed files the review did not see in full; nil when
 	// every file was reviewed with its full contents.
 	Coverage *ReviewCoverage `json:"coverage,omitempty"`

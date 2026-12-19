@@ -12,6 +12,7 @@ import (
 // LocalState holds the persisted state from a previous local review.
 type LocalState struct {
 	SHA        string    `json:"sha"`
+	Tree       string    `json:"tree,omitempty"` // working-tree snapshot reviewed; absent in older state files
 	Branch     string    `json:"branch"`
 	Findings   []Finding `json:"findings"`
 	ReviewedAt string    `json:"reviewed_at"`

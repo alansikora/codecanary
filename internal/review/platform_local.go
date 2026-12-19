@@ -10,10 +10,12 @@ type LocalPlatform struct {
 	Branch        string
 	OutputFormat  string    // user-requested output format (may be empty)
 	savedFindings []Finding // original findings from state, indexed parallel to threads
+	previousTree  string    // working-tree snapshot of the previous review, "" for older state
 }
 
 func (l *LocalPlatform) LoadPreviousFindings() ([]ReviewThread, string, int) {
 	l.savedFindings = nil
+	l.previousTree = ""
 	state, err := LoadLocalState(l.Branch)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not load local state: %v\n", err)
@@ -24,6 +26,7 @@ func (l *LocalPlatform) LoadPreviousFindings() ([]ReviewThread, string, int) {
 
 	fmt.Fprintf(os.Stderr, "Found previous local review at %s (%d findings)\n", shortSHA(state.SHA), len(state.Findings))
 	l.savedFindings = state.Findings
+	l.previousTree = state.Tree
 	threads := findingsToKnownIssues(state.Findings)
 	return threads, state.SHA, len(state.Findings)
 }
@@ -61,6 +64,7 @@ func (l *LocalPlatform) SaveState(result *ReviewResult, stillOpen []Finding, _ b
 
 	if err := SaveLocalState(l.Branch, &LocalState{
 		SHA:      result.SHA,
+		Tree:     result.Tree,
 		Branch:   l.Branch,
 		Findings: allFindings,
 	}); err != nil {
@@ -70,6 +74,14 @@ func (l *LocalPlatform) SaveState(result *ReviewResult, stillOpen []Finding, _ b
 }
 
 func (l *LocalPlatform) GetIncrementalDiff(previousSHA string, pr *PRData) (string, error) {
+	// The previous round saved the working-tree snapshot it read: the exact
+	// increment is the diff between the two snapshots, uncommitted changes
+	// included. Older state files (or a pruned tree object) take the
+	// commit-based path below.
+	if l.previousTree != "" && pr.TreeSHA != "" && treeExists(l.previousTree) {
+		return gitOutput("diff", l.previousTree, pr.TreeSHA)
+	}
+
 	// Local clones have full history; the base branch is the local ref the
 	// branch diff was computed against.
 	diff, err := IncrementalDiff(previousSHA, pr.BaseBranch)

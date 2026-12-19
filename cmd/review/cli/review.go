@@ -12,7 +12,7 @@ import (
 var reviewCmd = &cobra.Command{
 	Use:              "review [pr-number]",
 	Short:            "Review a pull request",
-	Long:             "Review a pull request. Without --post, always runs locally against the branch diff (uncommitted changes included) and persists state under ~/.codecanary/state/. With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
+	Long:             "Review a pull request. Without --post, always runs locally against the branch diff and persists state under ~/.codecanary/state/. By default the working tree is reviewed as it is: committed, staged, unstaged and untracked (non-ignored) changes are all included, even with no commit ahead of the base; --require-clean refuses instead when any of them exists. With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
 	Args:             cobra.ArbitraryArgs,
 	TraverseChildren: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -25,11 +25,16 @@ var reviewCmd = &cobra.Command{
 		claudePath, _ := cmd.Flags().GetString("claude-path")
 		baseBranch, _ := cmd.Flags().GetString("base")
 		failOn, _ := cmd.Flags().GetString("fail-on")
+		requireClean, _ := cmd.Flags().GetBool("require-clean")
 
 		if failOn != "" {
 			if err := review.ValidateSeverity(failOn); err != nil {
 				return fmt.Errorf("--fail-on: %w", err)
 			}
+		}
+
+		if post && requireClean {
+			return fmt.Errorf("--require-clean applies to local reviews only; it cannot be combined with --post")
 		}
 
 		// GitHub mode — only when posting. Requires a PR (explicit or auto-detected).
@@ -82,6 +87,12 @@ var reviewCmd = &cobra.Command{
 			replyOnly = false
 		}
 
+		if requireClean {
+			if err := review.RequireCleanWorkingTree(); err != nil {
+				return err
+			}
+		}
+
 		pr, err := review.FetchLocalDiff(baseBranch)
 		if err != nil {
 			return fmt.Errorf("local diff failed: %w", err)
@@ -114,6 +125,7 @@ func init() {
 	reviewCmd.Flags().String("claude-path", "", "Path to the Claude CLI binary (overrides config claude_path)")
 	reviewCmd.Flags().StringP("base", "b", "", "Base branch for local review (auto-detected if empty)")
 	reviewCmd.Flags().String("fail-on", "", "Exit non-zero when findings at or above this severity exist (critical, bug, warning, suggestion, nitpick)")
+	reviewCmd.Flags().Bool("require-clean", false, "Local review only: refuse to run when the working tree has uncommitted or untracked (non-ignored) changes; by default they are included")
 	reviewCmd.PersistentFlags().Bool("dry-run", false, "Show prompt without running Claude")
 	rootCmd.AddCommand(reviewCmd)
 }
