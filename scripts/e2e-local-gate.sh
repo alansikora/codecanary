@@ -75,7 +75,8 @@ command -v python3 >/dev/null 2>&1 || die "python3 is not on PATH (used to read 
 TOOLS="$WORK/tools"
 mkdir -p "$TOOLS"
 link() { p=$(command -v "$1" 2>/dev/null) && ln -s "$p" "$TOOLS/$1"; }
-for t in git claude sh bash env cat ls mkdir rm mv cp uname dirname basename grep sed head tail tr; do
+# security: on macOS the Claude CLI reads its login from the keychain with it.
+for t in git claude sh bash env cat ls mkdir rm mv cp uname dirname basename grep sed head tail tr security; do
 	link "$t"
 done
 # A claude that is a script needs its interpreter.
