@@ -50,14 +50,6 @@ func NewStateStore(flag string) (StateStore, error) {
 // overridden reports whether the caller chose the state directory.
 func (s StateStore) overridden() bool { return s.override != "" }
 
-// Dir returns the directory that holds the <branch>.json state files. With
-// the default layout this is the repo-scoped directory (or the legacy one
-// when the repo slug cannot be derived).
-func (s StateStore) Dir() string {
-	preferred, _ := s.filePaths("")
-	return filepath.Dir(preferred)
-}
-
 // Load reads the state file for the given branch.
 // Returns nil, nil if no state file exists.
 //

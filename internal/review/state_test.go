@@ -3,6 +3,7 @@ package review
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -337,12 +338,12 @@ func TestNewStateStorePrecedence(t *testing.T) {
 
 	t.Setenv(StateDirEnvVar, envDir)
 	s, _ = NewStateStore("")
-	if s.Dir() != envDir {
-		t.Errorf("env only: Dir() = %q, want %q", s.Dir(), envDir)
+	if got, _ := s.filePaths("b"); got != filepath.Join(envDir, "b.json") {
+		t.Errorf("env only: state file = %q, want it under %q", got, envDir)
 	}
 	s, _ = NewStateStore(flagDir)
-	if s.Dir() != flagDir {
-		t.Errorf("flag and env: Dir() = %q, want the flag %q", s.Dir(), flagDir)
+	if got, _ := s.filePaths("b"); got != filepath.Join(flagDir, "b.json") {
+		t.Errorf("flag and env: state file = %q, want it under the flag %q", got, flagDir)
 	}
 }
 
@@ -356,9 +357,11 @@ func TestNewStateStoreRelativePathResolvedAtCreation(t *testing.T) {
 	}
 	resolved, _ := filepath.EvalSymlinks(cwd)
 	want := filepath.Join(resolved, "st")
-	got, _ := filepath.EvalSymlinks(filepath.Dir(s.Dir()))
-	if filepath.Join(got, "st") != want || !filepath.IsAbs(s.Dir()) {
-		t.Errorf("Dir() = %q, want absolute path ending in %q", s.Dir(), want)
+	file, _ := s.filePaths("b")
+	dir := filepath.Dir(file)
+	got, _ := filepath.EvalSymlinks(filepath.Dir(dir))
+	if filepath.Join(got, "st") != want || !filepath.IsAbs(dir) {
+		t.Errorf("state dir = %q, want absolute path ending in %q", dir, want)
 	}
 	// A later chdir must not move the state.
 	t.Chdir(t.TempDir())
@@ -431,12 +434,17 @@ func TestLocalPlatformUsesStateStore(t *testing.T) {
 }
 
 func TestStateStoreDefaultDirHoldsBranchFile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	s := StateStore{}
 	if err := s.Save("b", &LocalState{SHA: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Dir(), "b.json")); err != nil {
-		t.Errorf("Dir() does not hold b.json: %v", err)
+	preferred, _ := s.filePaths("b")
+	if _, err := os.Stat(preferred); err != nil {
+		t.Errorf("default layout did not write %s: %v", preferred, err)
+	}
+	if want := filepath.Join(home, ".codecanary"); !strings.HasPrefix(preferred, want) {
+		t.Errorf("state file %q is not under %q", preferred, want)
 	}
 }
