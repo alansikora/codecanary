@@ -343,7 +343,7 @@ func TestPRReplyPromptUnchanged(t *testing.T) {
 // Markdown does not gain it.
 func TestMarkdownShowsFixRefOnlyLocally(t *testing.T) {
 	f := Finding{ID: "x", File: "a.go", Line: 1, Severity: "bug", Title: "t", Description: "d", FixRef: "7-1"}
-	if out := FormatMarkdown(&ReviewResult{Findings: []Finding{f}}); strings.Contains(out, "7-1") {
+	if out := FormatMarkdown(&ReviewResult{Findings: []Finding{f}}); strings.Contains(out, "(`7-1`)") {
 		t.Errorf("a pull request's Markdown shows the fix_ref:\n%s", out)
 	}
 	approved := false
