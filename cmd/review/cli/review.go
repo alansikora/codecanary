@@ -12,7 +12,7 @@ import (
 var reviewCmd = &cobra.Command{
 	Use:              "review [pr-number]",
 	Short:            "Review a pull request",
-	Long:             "Review a pull request. Without --post, always runs locally against the branch diff (uncommitted changes included) and persists state under ~/.codecanary/repos/<owner>/<repo>/state/ (or in --state-dir / $CODECANARY_STATE_DIR, as <dir>/<branch>.json). A local change too large for one prompt is reviewed in several passes; a local review that still could not read every file in full exits non-zero unless --allow-partial is given. With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
+	Long:             "Review a pull request. Without --post, always runs locally against the branch diff and persists state under ~/.codecanary/repos/<owner>/<repo>/state/ (or in --state-dir / $CODECANARY_STATE_DIR, as <dir>/<branch>.json). By default the working tree is reviewed as it is: committed, staged, unstaged and untracked (non-ignored) changes are all included, even with no commit ahead of the base; --require-clean refuses instead when any of them exists. A local change too large for one prompt is reviewed in several passes; a local review that still could not read every file in full exits non-zero unless --allow-partial is given. With --post, fetches the PR from GitHub and posts findings as review comments — use a PR number or omit it to auto-detect from the current branch.",
 	Args:             cobra.ArbitraryArgs,
 	TraverseChildren: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -25,6 +25,7 @@ var reviewCmd = &cobra.Command{
 		claudePath, _ := cmd.Flags().GetString("claude-path")
 		baseBranch, _ := cmd.Flags().GetString("base")
 		failOn, _ := cmd.Flags().GetString("fail-on")
+		requireClean, _ := cmd.Flags().GetBool("require-clean")
 		stateDir, _ := cmd.Flags().GetString("state-dir")
 		allowPartial, _ := cmd.Flags().GetBool("allow-partial")
 
@@ -32,6 +33,10 @@ var reviewCmd = &cobra.Command{
 			if err := review.ValidateSeverity(failOn); err != nil {
 				return fmt.Errorf("--fail-on: %w", err)
 			}
+		}
+
+		if post && requireClean {
+			return fmt.Errorf("--require-clean applies to local reviews only; it cannot be combined with --post")
 		}
 
 		// GitHub mode — only when posting. Requires a PR (explicit or auto-detected).
@@ -90,6 +95,12 @@ var reviewCmd = &cobra.Command{
 			replyOnly = false
 		}
 
+		if requireClean {
+			if err := review.RequireCleanWorkingTree(); err != nil {
+				return err
+			}
+		}
+
 		store, err := review.NewStateStore(stateDir)
 		if err != nil {
 			return err
@@ -137,6 +148,7 @@ func init() {
 	reviewCmd.Flags().String("state-dir", "", stateDirUsage)
 	reviewCmd.Flags().Bool("allow-partial", false, "Local review: exit 0 even when some files could not be read in full (a diff over max_diff_size on its own, contents over max_file_size, a failed review pass)")
 	reviewCmd.Flags().String("fail-on", "", "Exit non-zero when findings at or above this severity exist (critical, bug, warning, suggestion, nitpick)")
+	reviewCmd.Flags().Bool("require-clean", false, "Local review only: refuse to run when the working tree has uncommitted or untracked (non-ignored) changes; by default they are included")
 	reviewCmd.PersistentFlags().Bool("dry-run", false, "Show prompt without running Claude")
 	rootCmd.AddCommand(reviewCmd)
 }
