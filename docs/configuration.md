@@ -293,7 +293,7 @@ Turning `claude_review_exec` on accepts these. They are not bugs to be fixed lat
 - **A change under review can make the review slow or expensive.** It decides what the commands do: a test that loops, a build that downloads a lot. `timeout_minutes` and `max_budget_usd` still bound each call.
 - **Prompt injection now reaches "run something".** Text in the change can steer the reviewer into running commands of its choosing, bounded by the sandbox: no writes outside the clone, no hidden credential files, no network beyond the allowlist.
 - **The Linux and macOS sandboxes differ** (Seatbelt on macOS, bubblewrap on Linux; for instance wildcards in path lists and the reading of locations created after a command starts behave differently), so the guarantee is not the same on both. Tested: macOS (Darwin arm64, Claude Code 2.1.299), with `scripts/e2e-local-exec.sh` and the real-sandbox tests. Not tested: Linux and WSL2.
-- **It is for repositories whose authors are trusted.** Whoever writes the code you review chooses what runs on your machine, confined only by the sandbox, which Claude Code itself says [isn't a security boundary](https://code.claude.com/docs/en/sandboxing). That is why the GitHub Action, `--post` and the fix job never run commands: there the author is anyone who can open a pull request, and the run holds the repository's secrets.
+- **It is for repositories whose authors are trusted.** Whoever writes the code you review chooses what runs on your machine, confined only by the sandbox and by what is listed above as open. That is why the GitHub Action, `--post` and the fix job never run commands: there the author is anyone who can open a pull request, and the run holds the repository's secrets.
 
 ## Fixing findings in CI
 
