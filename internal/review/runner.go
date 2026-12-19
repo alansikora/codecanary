@@ -27,6 +27,7 @@ type RunOptions struct {
 	ClaudePath     string         // override claude CLI binary path (overrides config claude_path)
 	FailOnSeverity string         // non-zero exit when findings at or above this severity exist
 	Version        string         // binary version (for telemetry)
+	Tier           string         // tier named by the caller (local review); empty resolves it from the PR's labels
 	PR             *PRData        // pre-fetched PRData (used in local mode)
 	Platform       ReviewPlatform // environment adapter (GitHub or local)
 }
@@ -397,7 +398,17 @@ func run(opts RunOptions, published *bool) (err error) {
 		defer rules.Cleanup()
 	}
 	cfg := rules.Config
-	tier := cfg.ResolveTier(pr.Labels)
+	if pr.LocalIntent != nil && !cfg.IntentEnabled() {
+		return fmt.Errorf("an intent was passed, but intent review is off in the config (set intent.enabled: true); refusing to ignore it")
+	}
+	var tier *Tier
+	if opts.Tier != "" {
+		if tier, err = cfg.NamedTier(opts.Tier); err != nil {
+			return err
+		}
+	} else {
+		tier = cfg.ResolveTier(pr.Labels)
+	}
 	if tier != nil {
 		if !tier.Config.Reviews() {
 			Stderrf(ansiGreen, "Tier %s is not reviewed — skipping\n", tier.Name)
@@ -811,7 +822,9 @@ func runTriage(
 	botLogin := platform.ExcludedAuthor(reviewThreads)
 	triaged := ClassifyThreads(reviewThreads, activityDiff, pr.ValidationDiff(), botLogin, pr.Files, pr.FileContents)
 	intent := ExtractIntent(pr, cfg)
-	applyIntent(triaged, intent, pr.ValidationDiff(), pr.FileContents)
+	applyIntent(triaged, intent, pr.ValidationDiff(), pr.FileContents, func(t TriagedThread) Finding {
+		return threadFinding(platform, reviewThreads, t.Index)
+	})
 	applyBody(triaged, pr)
 	if opts.BodyOnly {
 		keepBodyThreadsOnly(triaged)

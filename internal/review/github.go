@@ -90,6 +90,10 @@ type PRData struct {
 	// MergeBaseSHA the commit it was diffed against.
 	TreeSHA      string
 	MergeBaseSHA string
+	// LocalIntent is the intent a local review's caller passed (nil: none),
+	// playing the role of the PR body for intent review. Body stays empty
+	// locally, so nothing else that reads the description is affected.
+	LocalIntent *string
 }
 
 // ValidationDiff returns the unfiltered diff for finding validation. When
