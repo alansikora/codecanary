@@ -69,6 +69,10 @@ type ReviewResult struct {
 	// Approved reports whether the review recorded an approval of Tree
 	// (see approval.go).
 	Approved *bool `json:"approved,omitempty"`
+	// treeNote says why the tree itself kept a local review from approving
+	// (it moved while the review ran, or no snapshot of it could be taken);
+	// "" when the tree is not the reason.
+	treeNote string
 	// Coverage lists changed files the review did not see in full; nil when
 	// every file was reviewed with its full contents.
 	Coverage *ReviewCoverage `json:"coverage,omitempty"`

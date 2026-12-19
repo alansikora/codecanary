@@ -401,8 +401,8 @@ func localGateLine(result *ReviewResult) string {
 	if state, desc := CommitStatusForFindings(slices.Concat(result.Findings, result.StillOpen)); state != "success" {
 		why = append(why, "open findings ("+desc+")")
 	}
-	if len(why) == 0 {
-		why = append(why, "the working tree changed while the review ran")
+	if result.treeNote != "" {
+		why = append(why, result.treeNote)
 	}
 	return "Not approved: " + strings.Join(why, "; ")
 }

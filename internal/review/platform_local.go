@@ -109,11 +109,18 @@ func (l *LocalPlatform) settle(result *ReviewResult, pr *PRData) {
 	status, _ := CommitStatusForFindings(slices.Concat(result.Findings, result.StillOpen))
 	l.approve = complete && status == "success" && pr.TreeSHA != ""
 	l.moved = nil
-	if pr.TreeSHA != "" {
+	result.treeNote = ""
+	if pr.TreeSHA == "" {
+		result.treeNote = "no snapshot of the working tree was taken"
+	} else {
 		now, err := WorkingTreeSnapshot()
 		if err != nil || now != pr.TreeSHA {
 			l.moved = &TreeMovedError{Reviewed: pr.TreeSHA, Now: now, Err: err}
 			l.approve = false
+			result.treeNote = "the working tree changed while the review ran"
+			if err != nil {
+				result.treeNote = "the working tree could not be re-checked after the review"
+			}
 			Stderrf(ansiYellow, "%s\n", l.moved.Error())
 		}
 	}
@@ -207,10 +214,12 @@ func requeueUnread(incremental string, pr *PRData, carried []UnreadFile) string 
 	if len(requeue) == 0 {
 		return incremental
 	}
+	// A path can have two blocks (the branch's diff and the working tree's
+	// appended to it): its whole change is both, and it goes in once.
 	_, full := splitDiffBlocks(pr.Diff)
 	whole := make(map[string]string, len(full))
 	for _, b := range full {
-		whole[diffBlockPath(b)] = b
+		whole[diffBlockPath(b)] += b
 	}
 
 	var b strings.Builder
@@ -226,6 +235,9 @@ func requeueUnread(incremental string, pr *PRData, carried []UnreadFile) string 
 	for _, block := range blocks {
 		path := diffBlockPath(block)
 		if w, ok := whole[path]; ok && requeue[path] {
+			if done[path] {
+				continue
+			}
 			block, done[path] = w, true
 		}
 		add(block)

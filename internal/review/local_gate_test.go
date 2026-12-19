@@ -477,3 +477,39 @@ func TestLocalFixRefsStayUnique(t *testing.T) {
 		t.Errorf("highestFixRef = %d, want 7", got)
 	}
 }
+
+// A requeued path with two blocks in the increment (the branch's diff plus
+// the working tree's) gets its whole change once, both of its blocks in it.
+func TestRequeueUnreadPutsAWholeChangeInOnce(t *testing.T) {
+	branch := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-one\n+two\n"
+	tree := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-two\n+three\n"
+	other := "diff --git a/b.go b/b.go\n--- a/b.go\n+++ b/b.go\n@@ -1 +1 @@\n-x\n+y\n"
+	pr := &PRData{Files: []string{"a.go", "b.go"}, Diff: branch + other + tree}
+	carried := []UnreadFile{{Path: "a.go", Reason: UnreadPassFailed, Partial: true}}
+
+	got := requeueUnread(branch+other+tree, pr, carried)
+	if n := strings.Count(got, branch); n != 1 {
+		t.Errorf("the branch block is in the increment %d times, want 1:\n%s", n, got)
+	}
+	if n := strings.Count(got, tree); n != 1 {
+		t.Errorf("the working-tree block is in the increment %d times, want 1:\n%s", n, got)
+	}
+	if n := strings.Count(got, other); n != 1 {
+		t.Errorf("b.go is in the increment %d times, want 1", n)
+	}
+}
+
+func TestLocalGateLineNamesTheRealReason(t *testing.T) {
+	no, yes := false, true
+	for want, r := range map[string]*ReviewResult{
+		"Not approved: no snapshot of the working tree was taken": {Approved: &no, Complete: &yes, treeNote: "no snapshot of the working tree was taken"},
+		"Not approved: open findings (blocking: 1, non-blocking: 0); the working tree changed while the review ran": {
+			Approved: &no, Complete: &yes, treeNote: "the working tree changed while the review ran",
+			Findings: []Finding{{Severity: "bug"}},
+		},
+	} {
+		if got := localGateLine(r); got != want {
+			t.Errorf("gate line = %q, want %q", got, want)
+		}
+	}
+}
