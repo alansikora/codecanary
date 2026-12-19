@@ -185,7 +185,7 @@ func RunFix(opts FixOptions) error {
 
 	claudePath := cfg.ClaudePath
 	if opts.ClaudePath != "" {
-		claudePath = opts.ClaudePath
+		claudePath = ClaudeCommand{opts.ClaudePath}
 	}
 	mc := &ModelConfig{
 		Provider:   cfg.EffectiveFixProvider(),

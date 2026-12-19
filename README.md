@@ -38,6 +38,8 @@ To self-update later:
 codecanary upgrade
 ```
 
+`upgrade` asks the GitHub API for the release. Anonymous requests are limited to 60 an hour per IP; when `CODECANARY_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` is set (in that order, as the installer reads them), it is sent to `api.github.com`, and only there, to use the token's limit instead. If the anonymous limit is spent, run `GH_TOKEN=$(gh auth token) codecanary upgrade`.
+
 ### Canary builds
 
 ```sh
@@ -244,7 +246,7 @@ triage_model: haiku
 
 With the Claude CLI provider you can opt the reviewer into read-only `Read,Grep,Glob` tool use (`claude_review_tools`) so it can check code outside the diff before flagging it; file access is confined to the repository. See [Reviewer tool use](docs/configuration.md#reviewer-tool-use) for the security model before enabling it on repos that take fork PRs.
 
-For a local review of a repository whose authors you trust, `claude_review_exec` goes further: the reviewer can run commands to prove a finding by running the code, inside Claude Code's sandbox, in a throwaway clone of the change. It is off by default, honoured only from a config you pass with `-c` or your personal config, never under `--post`, in the GitHub Action or in the fix job, and the review fails where the sandbox can't be had. Read [Running commands in a local review](docs/configuration.md#running-commands-in-a-local-review), including what stays open, before turning it on.
+For a local review of a repository whose authors you trust, `claude_review_exec` goes further: the reviewer can run commands to prove a finding by running the code, inside Claude Code's sandbox, in a throwaway clone of the change. It is off by default, honoured only from a config you pass with `-c` or your personal config, never under `--post`, in the GitHub Action or in the fix job, and the review fails where the sandbox can't be had; a review with it on says so in a one-line notice on stderr. Read [Running commands in a local review](docs/configuration.md#running-commands-in-a-local-review), including what stays open, before turning it on.
 
 You can also create a `.codecanary/review.local.yml` for personal overrides (gitignored) — its rules, context, and ignore patterns are appended to the shared `review.yml`.
 
@@ -311,7 +313,7 @@ Install the skill once:
 codecanary install-skill
 ```
 
-This writes the embedded skill to `~/.claude/skills/codecanary-fix/SKILL.md`, where Claude Code discovers it in every session. `codecanary upgrade` offers to refresh it when the embedded copy changes; otherwise run `codecanary install-skill --force`. The skill also tells you at startup when a newer codecanary release is out or the installed skill is stale (via the `version`, `update_available`, and `skill.stale` fields of `codecanary mode --output json`).
+This writes the embedded skill to `~/.claude/skills/codecanary-fix/SKILL.md` (or `$CLAUDE_CONFIG_DIR/skills/codecanary-fix/SKILL.md` when `CLAUDE_CONFIG_DIR` is set, since Claude Code then reads user skills from there), where Claude Code discovers it in every session. `codecanary upgrade` offers to refresh it when the embedded copy changes; otherwise run `codecanary install-skill --force`. The skill also tells you at startup when a newer codecanary release is out or the installed skill is stale (via the `version`, `update_available`, and `skill.stale` fields of `codecanary mode --output json`).
 
 Then in Claude Code, ask it to `handle codecanary` on your PR (or invoke `/codecanary-fix` directly) — the skill is auto-discovered and matched to your request via its frontmatter description. Two modes:
 

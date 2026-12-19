@@ -84,7 +84,8 @@ type modeOutput struct {
 	ConfirmFixes bool `json:"confirm_fixes"`
 }
 
-// skillState describes the skill at the default install-skill location.
+// skillState describes the skill at the default install-skill location
+// (defaultSkillPath, which follows CLAUDE_CONFIG_DIR).
 // Copies placed elsewhere (--dest, or a project-mode .claude/skills copy)
 // are not inspected — we can't tell which file Claude Code actually loaded.
 type skillState struct {

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,10 +56,7 @@ func init() {
 
 // claudeFixPreflight checks that the Claude CLI the fix runs is on PATH.
 func claudeFixPreflight(mc *ModelConfig) error {
-	path := mc.ClaudePath
-	if path == "" {
-		path = "claude"
-	}
+	path := mc.ClaudePath.orDefault()[0]
 	if _, err := exec.LookPath(path); err != nil {
 		return fmt.Errorf("claude binary %q not found: %w", path, err)
 	}
@@ -80,6 +78,9 @@ type claudeCLIProvider struct {
 	env          []string
 	extraArgs    []string // from ClaudeArgs; appended after all managed flags
 	binaryPath   string   // resolved Claude CLI binary path; never empty
+	// leadArgs are the arguments a list-form claude_path puts after the
+	// program, before everything else on the command line (see argv).
+	leadArgs []string
 	// reviewTools, when non-empty, replaces the default `--tools ""` arg with
 	// `--tools <reviewTools>` so the LLM can use Read/Grep/Glob to verify
 	// hypotheses during a single Run call, and switches on the confinement in
@@ -109,6 +110,9 @@ type claudeCLIProvider struct {
 	// execRun is the workspace of the run in progress, set on the copy of
 	// the provider that one Run works with (runExec); nil otherwise.
 	execRun *claudeExecWorkspace
+	// execNoticeOnce prints execNotice before the first call with execution
+	// on; copies of the provider share it, so a review prints it once.
+	execNoticeOnce *sync.Once
 	// deniedEnv are the variables denied to sandboxed commands in that run.
 	deniedEnv []string
 }
@@ -122,10 +126,7 @@ const claudeAdvisorEnableEnvVar = "CLAUDE_CODE_ENABLE_EXPERIMENTAL_ADVISOR_TOOL"
 const claudeOAuthEnvVar = "CLAUDE_CODE_OAUTH_TOKEN"
 
 func newClaudeCLIProvider(mc *ModelConfig, env []string) ModelProvider {
-	binaryPath := mc.ClaudePath
-	if binaryPath == "" {
-		binaryPath = "claude"
-	}
+	command := mc.ClaudePath.orDefault()
 	// Map CODECANARY_PROVIDER_SECRET → CLAUDE_CODE_OAUTH_TOKEN so the Claude CLI
 	// can authenticate using the OAuth token obtained during `codecanary setup`.
 	env = scrubClaudeEnv(injectClaudeOAuthToken(env))
@@ -137,7 +138,8 @@ func newClaudeCLIProvider(mc *ModelConfig, env []string) ModelProvider {
 		advisorModel: mc.AdvisorModel,
 		env:          env,
 		extraArgs:    mc.ClaudeArgs,
-		binaryPath:   binaryPath,
+		binaryPath:   command[0],
+		leadArgs:     command[1:],
 		effort:       mc.Effort,
 	}
 	switch {
@@ -204,6 +206,7 @@ func (p *claudeCLIProvider) enableExec(cfg *ClaudeExecConfig, tree, repoRoot str
 		p.binaryPath = absIfRelativePath(p.binaryPath)
 		p.exec = cfg
 		p.execTree = tree
+		p.execNoticeOnce = new(sync.Once)
 	}
 }
 
@@ -448,6 +451,12 @@ func (p *claudeCLIProvider) buildArgs(opts RunOpts) []string {
 	return args
 }
 
+// argv is the command line after the program: claude_path's leading
+// arguments, then buildArgs. claude_args stay last, inside buildArgs.
+func (p *claudeCLIProvider) argv(opts RunOpts) []string {
+	return slices.Concat(p.leadArgs, p.buildArgs(opts))
+}
+
 // claudeDefaultTimeout bounds a Claude CLI call when timeout_minutes is unset.
 const claudeDefaultTimeout = 10 * time.Minute
 
@@ -475,6 +484,7 @@ func (p *claudeCLIProvider) Run(ctx context.Context, prompt string, opts RunOpts
 // removed when the call ends, failed or not. It works on a copy of the
 // provider, so calls that run at the same time each get their own clone.
 func (p *claudeCLIProvider) runExec(ctx context.Context, prompt string, opts RunOpts) (*providerResult, error) {
+	p.execNoticeOnce.Do(func() { Stderrf(ansiYellow, "%s", p.execNotice()) })
 	ws, err := newReviewWorkspace(p.workDir, p.execTree)
 	if err != nil {
 		return nil, errClaudeExecUnusable(err.Error())
@@ -536,8 +546,7 @@ func (p *claudeCLIProvider) runOnce(ctx context.Context, prompt string, opts Run
 		// Only runExec's copy may run with execution on: it holds the sandbox.
 		return nil, &claudeStream{}, errClaudeExecUnusable("no sandbox workspace was set up for this call")
 	}
-	args := p.buildArgs(opts)
-	cmd := exec.CommandContext(abortCtx, p.binaryPath, args...)
+	cmd := exec.CommandContext(abortCtx, p.binaryPath, p.argv(opts)...)
 	cmd.Env = p.env
 	cmd.Dir = p.workDir // "" inherits codecanary's cwd
 	cmd.Stdin = strings.NewReader(prompt)

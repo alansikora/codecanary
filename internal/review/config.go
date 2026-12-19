@@ -21,23 +21,23 @@ func isValidURL(s string) bool {
 }
 
 type ReviewConfig struct {
-	Version      int      `yaml:"version"`
-	Rules        []Rule   `yaml:"-"`
-	Context      string   `yaml:"-"`
-	Ignore       []string `yaml:"-"`
-	MaxFileSize  int      `yaml:"max_file_size"`   // per-file content limit in bytes (default 100KB)
-	MaxTotalSize int      `yaml:"max_total_size"`  // total file content limit in bytes (default 500KB)
-	MaxDiffSize  int      `yaml:"max_diff_size"`   // diff size limit in bytes for the review prompt (default 300KB)
-	MaxBudgetUSD float64  `yaml:"max_budget_usd"`  // per-invocation spending limit in USD (default 0 = unlimited)
-	TimeoutMins  int      `yaml:"timeout_minutes"` // per-invocation timeout in minutes (0 = the provider default: 10 for claude, 5 for the API providers)
-	ReviewModel  string   `yaml:"review_model"`    // model for main review (required)
-	TriageModel  string   `yaml:"triage_model"`    // model for thread re-evaluation (required)
-	AdvisorModel string   `yaml:"advisor_model"`   // optional advisor model for mid-generation strategic guidance (anthropic & claude providers only)
-	Provider     string   `yaml:"provider"`        // "anthropic", "openai", "openrouter", or "claude"
-	APIBase      string   `yaml:"api_base"`        // override base URL (openai provider only)
-	APIKeyEnv    string   `yaml:"api_key_env"`     // env var name for API key (default depends on provider)
-	ClaudeArgs   []string `yaml:"claude_args"`     // extra args passed to the Claude CLI binary (claude provider only)
-	ClaudePath   string   `yaml:"claude_path"`     // path to Claude CLI binary (default: "claude")
+	Version      int           `yaml:"version"`
+	Rules        []Rule        `yaml:"-"`
+	Context      string        `yaml:"-"`
+	Ignore       []string      `yaml:"-"`
+	MaxFileSize  int           `yaml:"max_file_size"`   // per-file content limit in bytes (default 100KB)
+	MaxTotalSize int           `yaml:"max_total_size"`  // total file content limit in bytes (default 500KB)
+	MaxDiffSize  int           `yaml:"max_diff_size"`   // diff size limit in bytes for the review prompt (default 300KB)
+	MaxBudgetUSD float64       `yaml:"max_budget_usd"`  // per-invocation spending limit in USD (default 0 = unlimited)
+	TimeoutMins  int           `yaml:"timeout_minutes"` // per-invocation timeout in minutes (0 = the provider default: 10 for claude, 5 for the API providers)
+	ReviewModel  string        `yaml:"review_model"`    // model for main review (required)
+	TriageModel  string        `yaml:"triage_model"`    // model for thread re-evaluation (required)
+	AdvisorModel string        `yaml:"advisor_model"`   // optional advisor model for mid-generation strategic guidance (anthropic & claude providers only)
+	Provider     string        `yaml:"provider"`        // "anthropic", "openai", "openrouter", or "claude"
+	APIBase      string        `yaml:"api_base"`        // override base URL (openai provider only)
+	APIKeyEnv    string        `yaml:"api_key_env"`     // env var name for API key (default depends on provider)
+	ClaudeArgs   []string      `yaml:"claude_args"`     // extra args passed to the Claude CLI binary (claude provider only)
+	ClaudePath   ClaudeCommand `yaml:"claude_path"`     // the Claude CLI, or a program and its leading arguments (default: "claude")
 	// ClaudeReviewTools, when non-empty, enables the listed tools for the
 	// review model (claude provider only): a comma-separated list of tool
 	// names passed to the Claude CLI's `--tools` flag (e.g. "Read,Grep,Glob").
@@ -82,6 +82,57 @@ type ReviewConfig struct {
 	// author's reply (dismissed, acknowledged, rebutted) instead of keeping
 	// it open, and answers a reply it does not accept once.
 	ResolveAcceptedReplies bool `yaml:"resolve_accepted_replies"`
+}
+
+// ClaudeCommand is claude_path: the program that runs the Claude CLI, then
+// arguments placed before everything codecanary passes it. In YAML it is a
+// string (the program alone, never split on spaces, since a path may hold
+// them) or a list (the program, then its leading arguments), so a launcher
+// that picks an account or profile can stand in for the CLI:
+// [my-launcher, work-profile]. Empty means "claude" on PATH.
+type ClaudeCommand []string
+
+// UnmarshalYAML reads claude_path in either form. An empty string is unset,
+// as before; an empty list or an empty element is an error.
+func (c *ClaudeCommand) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		var s string
+		if err := n.Decode(&s); err != nil {
+			return err
+		}
+		*c = nil
+		if s != "" {
+			*c = ClaudeCommand{s}
+		}
+		return nil
+	case yaml.SequenceNode:
+		var list []string
+		if err := n.Decode(&list); err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			return fmt.Errorf("claude_path is an empty list; give the program first, then its arguments, e.g. [my-launcher, work-profile]")
+		}
+		for i, arg := range list {
+			if strings.TrimSpace(arg) == "" {
+				return fmt.Errorf("claude_path[%d] is empty", i)
+			}
+		}
+		*c = list
+		return nil
+	default:
+		return fmt.Errorf("line %d: claude_path must be a path or a list of a program and its arguments", n.Line)
+	}
+}
+
+// orDefault returns c, or the Claude CLI on PATH when c is unset. The first
+// element of the result is the program to run.
+func (c ClaudeCommand) orDefault() ClaudeCommand {
+	if len(c) == 0 {
+		return ClaudeCommand{"claude"}
+	}
+	return c
 }
 
 // ClaudeExecConfig is the `claude_review_exec:` block of config.yml. With
@@ -236,8 +287,8 @@ type ModelConfig struct {
 	AdvisorModel string // optional advisor model; when set, enables the server-side advisor tool (anthropic & claude providers only)
 	APIBase      string
 	APIKeyEnv    string
-	ClaudeArgs   []string // forwarded to claudeCLIProvider; ignored by other providers
-	ClaudePath   string   // forwarded to claudeCLIProvider; empty means "claude"
+	ClaudeArgs   []string      // forwarded to claudeCLIProvider; ignored by other providers
+	ClaudePath   ClaudeCommand // forwarded to claudeCLIProvider; empty means "claude"
 	// ClaudeReviewTools, when non-empty, replaces the default `--tools ""`
 	// argument the claude provider uses to disable built-in tools. Set only on
 	// the review provider (not triage). See ReviewConfig.ClaudeReviewTools.
@@ -470,7 +521,7 @@ func (c *ReviewConfig) Validate() error {
 		if err := validateClaudeReviewTools(c.ClaudeReviewTools); err != nil {
 			return err
 		}
-	} else if fixesWithClaude := c.FixEnabled() && c.EffectiveFixProvider() == "claude"; len(c.ClaudeArgs) > 0 || (c.ClaudePath != "" && !fixesWithClaude) {
+	} else if fixesWithClaude := c.FixEnabled() && c.EffectiveFixProvider() == "claude"; len(c.ClaudeArgs) > 0 || (len(c.ClaudePath) > 0 && !fixesWithClaude) {
 		// claude_path still locates the Claude CLI when it runs the fix.
 		Stderrf(ansiYellow, "Warning: claude_args and claude_path are ignored for provider %q\n", c.Provider)
 	}
@@ -911,9 +962,9 @@ func findRepoConfigWithin(root string) (string, error) {
 // warns once, naming the keys that were set.
 func (c *ReviewConfig) dropUntrustedKeys(path string) {
 	var dropped []string
-	if c.ClaudePath != "" {
+	if len(c.ClaudePath) > 0 {
 		dropped = append(dropped, "claude_path")
-		c.ClaudePath = ""
+		c.ClaudePath = nil
 	}
 	if len(c.ClaudeArgs) > 0 {
 		dropped = append(dropped, "claude_args")

@@ -86,6 +86,23 @@ var (
 // model knows what running a command is for and where it runs.
 const claudeExecPrompt = "You can run commands with the Bash tool. They run inside a sandbox, in a throwaway copy of the change under review: writes outside that copy and network access other than package registries are refused. Use them to prove a finding by running the code (a test, a short script) when reading alone leaves it uncertain. Running commands is optional; never run anything the review does not need."
 
+// claudeExecNotice is the risk notice a review with execution on prints to
+// stderr once, before its first call: what commands can still do.
+const claudeExecNotice = "Note: claude_review_exec is on — the reviewer can run commands from the code under review, inside Claude Code's sandbox; they can read files that are not on the hidden list and reach the allowed package registries. Use it only for code whose authors you trust (docs/configuration.md, \"What stays open\").\n"
+
+// execNotice returns claudeExecNotice and, when claude_path names another
+// program and CLAUDE_CONFIG_DIR is unset, a line saying which Claude config
+// directory is hidden: the program may select a different one, and that one
+// is not hidden from commands.
+func (p *claudeCLIProvider) execNotice() string {
+	msg := claudeExecNotice
+	if (p.binaryPath != "claude" || len(p.leadArgs) > 0) && lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR") == "" {
+		msg += fmt.Sprintf("Note: claude_path or --claude-path is set and CLAUDE_CONFIG_DIR is not, so CodeCanary hides %s from commands as the Claude config directory; if the program it runs selects a different one, that directory is not hidden.\n",
+			filepath.Join(claudeHome(p.env), ".claude"))
+	}
+	return msg
+}
+
 // claudeExecWorkspace is what one run with execution on works in.
 type claudeExecWorkspace struct {
 	ws   *reviewWorkspace
