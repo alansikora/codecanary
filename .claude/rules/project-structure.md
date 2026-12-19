@@ -58,6 +58,7 @@ internal/
     intent.go            # Intent review: the PR body's intent section, escaped and framed as untrusted data
     incremental.go       # IncrementalDiff since the last reviewed SHA (both platforms)
     coverage.go          # File contents fetch + ReviewCoverage (files not seen in full)
+    passes.go            # Local review of a large change in passes; partial-review exit
     summary.go           # Review status block + commit status from findings
     update_notice.go     # "Your workflow/binary is outdated" note on the bot's review
     triage.go            # Thread classification + parallel LLM evaluation

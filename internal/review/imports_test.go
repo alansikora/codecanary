@@ -229,7 +229,7 @@ func TestLocalLoadRulesFollowsImports(t *testing.T) {
 	if !rules.FollowImports {
 		t.Fatal("local rules must follow imports")
 	}
-	rc, err := prepareReview(&PRData{}, rules, nil)
+	rc, err := prepareReview(&PRData{}, rules, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

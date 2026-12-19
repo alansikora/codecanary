@@ -22,11 +22,103 @@ type ReviewCoverage struct {
 	// Excluded files were not reviewed at all: they match an ignore pattern
 	// or are binary.
 	Excluded []string `json:"excluded,omitempty"`
+	// PassFailed files were in a review pass that failed or was skipped for
+	// max_budget_usd. Only a local review that may split a change into
+	// passes sets it.
+	PassFailed []string `json:"pass_failed,omitempty"`
+	// AnswerTruncated files were in a review call whose answer hit the
+	// output limit and could not be parsed whole: the findings salvaged
+	// from it are kept, the rest are lost. Only a local review sets it.
+	AnswerTruncated []string `json:"answer_truncated,omitempty"`
+
+	binary   []string // the Excluded files that are binary, not ignored
+	symlinks []string // the DiffOnly files that are symlinks: their diff is all there is
+	links    []string // the DiffOnly files under a symlinked directory leaving the repo: contents refused
 }
 
 // IsEmpty reports whether every changed file was reviewed in full.
 func (c *ReviewCoverage) IsEmpty() bool {
-	return c == nil || len(c.DiffOnly)+len(c.TruncatedDiff)+len(c.Excluded) == 0
+	return c == nil || len(c.DiffOnly)+len(c.TruncatedDiff)+len(c.Excluded)+len(c.PassFailed)+len(c.AnswerTruncated) == 0
+}
+
+// Reasons a changed file was not read whole, as Unread reports them.
+const (
+	UnreadDiffTruncated    = "diff_truncated"     // its diff alone is over max_diff_size
+	UnreadContentsTooLarge = "contents_too_large" // its contents are over max_file_size / max_total_size
+	UnreadPassFailed       = "pass_failed"        // its review pass failed or was skipped
+	UnreadAnswerTruncated  = "answer_truncated"   // its review call's answer was cut short at the output limit
+	UnreadUnreadableLink   = "unreadable_link"    // under a symlinked directory leaving the repo: contents refused, diff reviewed
+	UnreadBinary           = "binary"             // binary: listed, never reviewed, not a failure
+	UnreadIgnored          = "ignored"            // matches an ignore pattern: policy, not a failure
+)
+
+// UnreadFile is a changed file the review did not read whole, and why.
+type UnreadFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// Partial reports whether the reviewer did not read the whole change: a
+// file's diff was trimmed, its contents were left out for size, its review
+// pass did not complete, or its review call's answer was cut short — what a larger limit or a re-run would read.
+// What policy keeps out does not count, since no re-run would read it:
+// ignored and binary files, and a file under a symlinked directory that
+// leaves the repository (unreadable_link: its contents are refused for
+// safety, its diff is still reviewed). A file that is itself a symlink is not
+// listed at all: its diff, the link target, is its whole content.
+func (c *ReviewCoverage) Partial() bool {
+	for _, u := range c.Unread() {
+		if unreadIsPartial(u.Reason) {
+			return true
+		}
+	}
+	return false
+}
+
+// Unread lists the changed files the review did not read whole, one entry
+// per file, sorted by path. A file with several reasons gets the one that
+// left the most out: pass_failed, then answer_truncated, then diff_truncated,
+// then
+// unreadable_link or contents_too_large.
+func (c *ReviewCoverage) Unread() []UnreadFile {
+	if c == nil {
+		return nil
+	}
+	reason := make(map[string]string)
+	set := func(files []string, r string) {
+		for _, f := range files {
+			if _, ok := reason[f]; !ok {
+				reason[f] = r
+			}
+		}
+	}
+	set(c.PassFailed, UnreadPassFailed)
+	set(c.AnswerTruncated, UnreadAnswerTruncated)
+	set(c.TruncatedDiff, UnreadDiffTruncated)
+	set(c.links, UnreadUnreadableLink)
+	linked := make(map[string]bool, len(c.symlinks))
+	for _, f := range c.symlinks {
+		linked[f] = true
+	}
+	for _, f := range c.DiffOnly {
+		if !linked[f] {
+			set([]string{f}, UnreadContentsTooLarge)
+		}
+	}
+	set(c.binary, UnreadBinary)
+	set(c.Excluded, UnreadIgnored)
+
+	out := make([]UnreadFile, 0, len(reason))
+	for f, r := range reason {
+		out = append(out, UnreadFile{Path: f, Reason: r})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// unreadIsPartial reports whether an Unread reason makes the review partial.
+func unreadIsPartial(reason string) bool {
+	return reason != UnreadBinary && reason != UnreadIgnored && reason != UnreadUnreadableLink
 }
 
 // FileContentsResult is what FetchFileContents read and what it left out.
@@ -34,6 +126,9 @@ type FileContentsResult struct {
 	Contents map[string]string // path -> full file content
 	Excluded []string          // ignored or binary — drop from the review entirely
 	DiffOnly []string          // over the size limits — review from the diff alone
+	Binary   []string          // the Excluded files that are binary
+	Symlinks []string          // the DiffOnly files that are symlinks
+	Links    []string          // the DiffOnly files under a symlinked directory leaving the repo
 }
 
 // FetchFileContents reads the full contents of changed files from disk.
@@ -58,6 +153,7 @@ func FetchFileContents(files []string, ignorePatterns []string, maxPerFile, maxT
 		// let findings anchor to lines the link doesn't have. Review the diff.
 		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			res.DiffOnly = append(res.DiffOnly, path)
+			res.Symlinks = append(res.Symlinks, path)
 			continue
 		}
 		data, err := readRepoFile("", path)
@@ -65,6 +161,7 @@ func FetchFileContents(files []string, ignorePatterns []string, maxPerFile, maxT
 			// Never read through a link out of the checkout (a symlinked
 			// parent directory). The file's diff is still reviewed.
 			res.DiffOnly = append(res.DiffOnly, path)
+			res.Links = append(res.Links, path)
 			continue
 		}
 		if err != nil {
@@ -79,6 +176,7 @@ func FetchFileContents(files []string, ignorePatterns []string, maxPerFile, maxT
 		}
 		if bytes.ContainsRune(peek, 0) {
 			res.Excluded = append(res.Excluded, path)
+			res.Binary = append(res.Binary, path)
 			continue
 		}
 
@@ -109,7 +207,7 @@ func scopePRForPrompt(pr *PRData, fc FileContentsResult, maxDiffSize int) *Revie
 	}
 
 	pr.FileContents = fc.Contents
-	coverage := &ReviewCoverage{DiffOnly: fc.DiffOnly, Excluded: fc.Excluded}
+	coverage := &ReviewCoverage{DiffOnly: fc.DiffOnly, Excluded: fc.Excluded, binary: fc.Binary, symlinks: fc.Symlinks, links: fc.Links}
 
 	if len(fc.Excluded) > 0 {
 		// Ignored and binary files leave the review entirely: drop them from

@@ -48,6 +48,8 @@ max_file_size: 102400           # per-file content limit in bytes (default 100KB
 max_total_size: 512000          # total file content limit in bytes (default 500KB)
                                 # files over either limit are reviewed from their diff only
 max_diff_size: 307200           # diff limit in bytes; the largest file diffs are trimmed past it (default 300KB)
+                                # a local review splits a larger change into passes instead
+                                # (see "Large changes in a local review")
 
 status_context: CodeCanary / review  # name of the review's commit status (see "Commit status")
 
@@ -423,7 +425,7 @@ The workflow runs on `pull_request_target`, so a PR from a fork is reviewed with
 | Git credentials | On fork PRs the checkout doesn't persist the token in `.git/config` (`persist-credentials` is false for forks). |
 | The CodeCanary app token | A review's token has `contents: read`, so nothing the review does can push to the fork or the base repository ([what the app token can do](#what-the-app-token-can-do)). |
 | Reviewer tools | Off unless the base branch's config enables `claude_review_tools`. A fork can't turn them on. |
-| Symbolic links | A PR file that is a symlink is reviewed from its diff only; its target is never read. Project docs and `.claude/rules` files are never read through a symlink that leaves the repository or points into `.git` (`readRepoFile`); such a file is skipped with a log line. Links inside the repository, like `CLAUDE.md -> AGENTS.md`, still load as project docs. Otherwise a fork could commit `notes.md -> /proc/self/environ` and get the process environment, provider secret included, into the prompt. The workflow also removes `.codecanary` / `.claude` symlinks before pinning config, so pinning can't write or delete outside the checkout. |
+| Symbolic links | A PR file that is a symlink is reviewed from its diff only; its target is never read. Project docs, `.claude/rules` files and changed files are never read through a symlink that leaves the repository or points into `.git` (`readRepoFile`): such a doc or rule is skipped with a log line, and such a changed file is reviewed from its diff only. Links inside the repository, like `CLAUDE.md -> AGENTS.md`, still load as project docs. Otherwise a fork could commit `notes.md -> /proc/self/environ` and get the process environment, provider secret included, into the prompt. The workflow also removes `.codecanary` / `.claude` symlinks before pinning config, so pinning can't write or delete outside the checkout. |
 
 What a fork can still do is put text in its diff or PR body that tries to steer the review, for example to hide a problem or raise a false one. Without tools or project settings, the reviewer can't read secrets or run anything, so the most a fork can do is shape the review's text.
 
@@ -541,4 +543,37 @@ The CodeCanary app holds `contents: write` because the fix job pushes. A review 
 Resolving a review thread is the one thing a review does that this token cannot: GitHub refuses the `resolveReviewThread` mutation to an app token without `contents: write`, whatever its pull-request permission. So the review step does not resolve threads. It reports the IDs of the threads it settled, and a later step of the action asks the token service for a second token (`contents: write`, `pull_requests: read`: it can resolve threads but not post to the PR) and runs `codecanary resolve` with it. That token is minted after the model has finished and is never in the review step's environment. `codecanary resolve` takes only thread IDs from the review, and resolves an ID only when it is one of that PR's CodeCanary finding threads. If a thread cannot be resolved the job fails and names it, since the review already counts the finding as resolved while the open thread can still block the merge under "require conversation resolution".
 
 This needs the action from the release after v0.8.0. Workflows pinned to v0.8.0 or older send no mode, and the token service still gives them the full installation token, as before.
+
+## Large changes in a local review
+
+A pull request review (`--post`, the GitHub Action) sends one prompt. When the change is larger than the limits, the diff is trimmed to `max_diff_size` (the largest file diffs first) and files whose contents do not fit `max_file_size` / `max_total_size` are reviewed from their diff only; the review lists those files in its coverage note.
+
+A local review (`codecanary review` without `--post`) does not trim to fit. When the change's diff is over `max_diff_size` or its files' contents are over `max_total_size`, it is reviewed in several passes: the files, in path order, are packed into groups whose diff and contents each fit, each group is reviewed with the same prompt (docs, rules, intent) plus a note naming the change's other files, and the findings are merged. stderr shows `Review pass N of M` per pass, and the cost is the sum of the passes. `--dry-run` prints every pass prompt, separated by a `---` line.
+
+Why a changed file may not be read whole, and whether that makes the review partial (exit 1). The rule: a file is partial when a larger limit or a re-run would read it; what policy keeps out is not.
+
+| Reason | When | Partial |
+|---|---|---|
+| `diff_truncated` | one file's diff alone is over `max_diff_size`: it is reviewed alone, with its diff trimmed | yes |
+| `contents_too_large` | a file's contents are over `max_file_size` (or alone over `max_total_size`): reviewed from its diff only | yes |
+| `pass_failed` | its pass failed, or was skipped because `max_budget_usd` was spent | yes |
+| `answer_truncated` | the model's answer for its pass (or the one review call) hit the output limit and could not be parsed whole: the findings salvaged from it are kept, the rest are lost | yes |
+| `unreadable_link` | its path goes through a symlinked directory that leaves the repository or enters `.git`: its contents are never read, its diff is reviewed | no |
+| `ignored` | matches an `ignore` pattern: not reviewed | no |
+| `binary` | a binary file: not reviewed | no |
+
+A file that is itself a symlink is not listed: its diff, the link target, is all there is to it, so it is read whole. In the JSON `coverage`, `unreadable_link` files and symlinks are under `diff_only`, ignored and binary files under `excluded`, as in a PR review.
+
+Exit codes of a local review:
+
+| Exit | Meaning |
+|---|---|
+| 0 | review finished and every file was read whole (or `--allow-partial` was given) |
+| 1 | the review finished but was partial: stderr names each unread file and its reason (`Partial review — not read in full: …`); the result is printed and the local state saved first |
+| 1 | `--fail-on` threshold hit; when the review is also partial, both messages are printed |
+| 1 | the run failed (config, provider, git): nothing was reviewed |
+
+`--allow-partial` keeps exit 0 for a partial review; the partial line is still printed. It applies to local reviews only: with `--post` it is ignored with a warning.
+
+This is a change for existing local users: a local review of a change that used to be trimmed silently now runs several passes, and if a single file still cannot be read whole it exits 1. Pass `--allow-partial` to keep the old exit code.
 
