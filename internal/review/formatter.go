@@ -105,7 +105,7 @@ func FormatMarkdown(result *ReviewResult) string {
 	for _, f := range result.Findings {
 		b.WriteString("\n---\n\n")
 		icon := severityIcon(f.Severity)
-		fmt.Fprintf(&b, "### %s `%s` in `%s:%d`%s\n", icon, f.ID, f.File, f.Line, markdownFixRef(f))
+		fmt.Fprintf(&b, "### %s `%s` in `%s:%d`%s\n", icon, f.ID, f.File, f.Line, markdownFixRef(result, f))
 		fmt.Fprintf(&b, "**%s**\n\n", f.Title)
 		fmt.Fprintf(&b, "%s\n", f.Description)
 
@@ -389,9 +389,11 @@ func FormatTerminal(result *ReviewResult) string {
 	return b.String()
 }
 
-// markdownFixRef is a finding's fix_ref as its Markdown heading shows it.
-func markdownFixRef(f Finding) string {
-	if f.FixRef == "" {
+// markdownFixRef is a finding's fix_ref as a local review's Markdown heading
+// shows it (the name `codecanary refuse` takes); "" for a pull request's
+// result, whose Markdown is unchanged.
+func markdownFixRef(result *ReviewResult, f Finding) string {
+	if result.Approved == nil || f.FixRef == "" {
 		return ""
 	}
 	return fmt.Sprintf(" (`%s`)", f.FixRef)
@@ -435,7 +437,7 @@ func markdownRefusals(result *ReviewResult) string {
 	if result.Approved != nil && len(result.StillOpen) > 0 {
 		fmt.Fprintf(&b, "\n### Still open (%d)\n\n", len(result.StillOpen))
 		for _, f := range result.StillOpen {
-			fmt.Fprintf(&b, "- %s `%s` in `%s:%d`%s: %s\n", severityIcon(f.Severity), f.ID, f.File, f.Line, markdownFixRef(f), oneLine(f.Title))
+			fmt.Fprintf(&b, "- %s `%s` in `%s:%d`%s: %s\n", severityIcon(f.Severity), f.ID, f.File, f.Line, markdownFixRef(result, f), oneLine(f.Title))
 			if r, ok := result.Refusals[f.FixRef]; ok {
 				fmt.Fprintf(&b, "  - %s\n", refusalLine(r))
 			}
