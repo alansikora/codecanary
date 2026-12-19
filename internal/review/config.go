@@ -806,31 +806,41 @@ func FindRepoConfig() (string, error) {
 
 // FindConfig returns the config path for the current environment.
 // In GitHub Actions it returns the repo-level .codecanary/config.yml.
-// Otherwise it returns the per-repo local config at
-// ~/.codecanary/repos/<owner>/<repo>/config.yml, falling back to the
-// legacy global ~/.codecanary/config.yml with a deprecation warning.
+// Otherwise, in order:
+//  1. the personal per-repo config ~/.codecanary/repos/<owner>/<repo>/config.yml
+//     (skipped when the repo has no owner/repo-shaped origin);
+//  2. the repository's own .codecanary/config.yml (or legacy .codecanary.yml);
+//  3. the legacy global ~/.codecanary/config.yml, with a deprecation warning.
 func FindConfig() (string, error) {
 	if os.Getenv("GITHUB_ACTIONS") != "" {
 		return FindRepoConfig()
 	}
 
-	localPath, err := LocalConfigPath()
-	if err != nil {
-		return "", err
-	}
-	if _, err := os.Stat(localPath); err == nil {
-		return localPath, nil
-	}
-
-	// Fall back to legacy global config.
-	// localPath is ~/.codecanary/repos/<owner>/<repo>/config.yml;
-	// walk up from repos/<owner>/<repo>/ to ~/.codecanary/.
-	legacyPath := filepath.Join(filepath.Dir(localPath), "..", "..", "..", "config.yml")
-	if _, err := os.Stat(legacyPath); err == nil {
-		Stderrf(ansiYellow, "Warning: using legacy global config at %s\n", legacyPath)
-		Stderrf(ansiYellow, "  Run `codecanary setup local` to create a per-repo config at %s\n", localPath)
-		return legacyPath, nil
+	localPath, localErr := LocalConfigPath()
+	if localErr == nil {
+		if _, err := os.Stat(localPath); err == nil {
+			return localPath, nil
+		}
 	}
 
-	return "", fmt.Errorf("no local config found at %s — run `codecanary setup local`", localPath)
+	if repoPath, err := FindRepoConfig(); err == nil {
+		Stderrf(ansiCyan, "Using repository config %s\n", repoPath)
+		return repoPath, nil
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		legacyPath := filepath.Join(home, ".codecanary", "config.yml")
+		if _, err := os.Stat(legacyPath); err == nil {
+			Stderrf(ansiYellow, "Warning: using legacy global config at %s\n", legacyPath)
+			if localErr == nil {
+				Stderrf(ansiYellow, "  Run `codecanary setup local` to create a per-repo config at %s\n", localPath)
+			}
+			return legacyPath, nil
+		}
+	}
+
+	if localErr != nil {
+		return "", fmt.Errorf("no config found: add .codecanary/config.yml to the repository, or run `codecanary setup local` in a clone with a GitHub origin remote")
+	}
+	return "", fmt.Errorf("no local config found at %s and no .codecanary/config.yml in the repository — run `codecanary setup local`", localPath)
 }

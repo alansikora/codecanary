@@ -333,13 +333,12 @@ func run(opts RunOptions, published *bool) (err error) {
 	platform := opts.Platform
 	pr := opts.PR
 
-	// 1. Resolve repo name — needed for GitHub API calls and telemetry.
+	// 1. Resolve repo name — needed for GitHub API calls and telemetry. A
+	// pre-fetched PR (local review) never asks gh: the caller sets opts.Repo
+	// from the git remote when it can, and leaves it empty otherwise.
 	var detectRepoErr error
-	if opts.Repo == "" {
+	if opts.Repo == "" && pr == nil {
 		opts.Repo, detectRepoErr = DetectRepo()
-		if opts.Repo == "" && pr != nil && detectRepoErr != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not detect repo for telemetry: %v\n", detectRepoErr)
-		}
 	}
 
 	// Propagate resolved repo to the platform adapter.

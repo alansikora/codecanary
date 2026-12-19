@@ -8,7 +8,7 @@ The `--config` flag always takes precedence when provided. Otherwise, config res
 
 **GitHub Actions**: uses the repo-level `.codecanary/config.yml` (walks up from the working directory). Legacy `.codecanary.yml` at repo root is also supported with a deprecation warning.
 
-**Local CLI**: uses `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`). Falls back to the legacy global `~/.codecanary/config.yml` with a deprecation warning. The repo-level `.codecanary/config.yml` is not used locally — it's for CI only.
+**Local CLI**: looks, in order, for (1) the personal per-repo config `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`; skipped when `origin` is not an `owner/repo` remote), (2) the repository's own `.codecanary/config.yml` (a line on stderr names it), (3) the legacy global `~/.codecanary/config.yml`, with a deprecation warning. A local review needs no GitHub remote and never runs `gh`; `-c` overrides the search.
 
 ## Full config reference
 
