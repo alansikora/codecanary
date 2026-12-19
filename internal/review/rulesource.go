@@ -27,6 +27,10 @@ type RuleSources struct {
 	// BaseSHA is the commit the files were read from, "" when they come
 	// from the working tree.
 	BaseSHA string
+	// FollowImports makes the project-doc and Claude-rule readers expand
+	// `@path` memory imports. Only the local platform sets it; PR mode reads
+	// docs exactly as written.
+	FollowImports bool
 	// Cleanup removes what LoadRules created (the copy of the base files);
 	// nil when there is nothing to remove.
 	Cleanup func()

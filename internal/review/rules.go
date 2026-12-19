@@ -37,7 +37,8 @@ type claudeRule struct {
 // the CLAUDE.md caps. When prFiles is empty, only unscoped rules load.
 //
 // Candidate paths resolve relative to root, which must be an absolute path.
-func readClaudeRulesFrom(root string, prFiles []string) map[string]string {
+// With followImports, `@path` imports in a rule's body are expanded.
+func readClaudeRulesFrom(root string, prFiles []string, followImports bool) map[string]string {
 	rules := make(map[string]string)
 
 	matches, err := filepath.Glob(filepath.Join(root, ".claude", "rules", "*.md"))
@@ -80,6 +81,9 @@ func readClaudeRulesFrom(root string, prFiles []string) map[string]string {
 			relPath = abs
 		}
 
+		if followImports {
+			body = expandImports(root, filepath.ToSlash(rel), body, maxRuleBytes)
+		}
 		content := body
 		if meta.Description != "" {
 			content = meta.Description + "\n\n" + body
