@@ -456,7 +456,7 @@ tiers:
 default_tier: "tier:high"
 ```
 
-A PR with exactly one configured tier label gets that tier. A PR with none, or with more than one, gets `default_tier` — it is never skipped for lacking a label. `review: false` skips the review: the head gets `success` "skipped: tier low" and no comments. `review_model` replaces `review_model` for that tier (validated like it); `triage_model` is shared. A local review has no labels, so it uses `default_tier`. Every posted review ends with a line naming the tier, the model, and the tokens and cost of the run.
+A PR with exactly one configured tier label gets that tier. A PR with none, or with more than one, gets `default_tier` — it is never skipped for lacking a label. `review: false` skips the review: the head gets `success` "skipped: tier low" and no comments. `review_model` replaces `review_model` for that tier (validated like it); `triage_model` is shared. A local review has no labels, so it uses `default_tier` unless `codecanary review --tier <name>` names one: the name must be a configured tier (the error lists them, and says so when the config has none), and the tier then applies as on a PR (`review: false` skips with exit 0, `review_model` and `context_files` apply). `--tier` with `--post` is an error: there the tier comes from the PR's labels. Every posted review ends with a line naming the tier, the model, and the tokens and cost of the run.
 
 Label changes (workflow template v5 triggers on `labeled` and `unlabeled`) start a review only when the head has not been reviewed yet — for example a PR moved from `tier:low` to `tier:medium`. On a reviewed head the new tier applies from the next push. A label that is not a tier still starts the workflow job, which exits without a model call.
 

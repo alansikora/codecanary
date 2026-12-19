@@ -26,6 +26,8 @@ var reviewCmd = &cobra.Command{
 		baseBranch, _ := cmd.Flags().GetString("base")
 		failOn, _ := cmd.Flags().GetString("fail-on")
 
+		tier, _ := cmd.Flags().GetString("tier")
+
 		if failOn != "" {
 			if err := review.ValidateSeverity(failOn); err != nil {
 				return fmt.Errorf("--fail-on: %w", err)
@@ -34,6 +36,9 @@ var reviewCmd = &cobra.Command{
 
 		// GitHub mode — only when posting. Requires a PR (explicit or auto-detected).
 		if post {
+			if tier != "" {
+				return fmt.Errorf("--tier is for local reviews; with --post the tier comes from the PR's labels")
+			}
 			var prNumber int
 			if len(args) > 0 {
 				n, err := strconv.Atoi(args[0])
@@ -90,6 +95,7 @@ var reviewCmd = &cobra.Command{
 
 		return review.Run(review.RunOptions{
 			PR:             pr,
+			Tier:           tier,
 			ConfigPath:     configPath,
 			Output:         output,
 			DryRun:         dryRun,
@@ -114,6 +120,7 @@ func init() {
 	reviewCmd.Flags().String("claude-path", "", "Path to the Claude CLI binary (overrides config claude_path)")
 	reviewCmd.Flags().StringP("base", "b", "", "Base branch for local review (auto-detected if empty)")
 	reviewCmd.Flags().String("fail-on", "", "Exit non-zero when findings at or above this severity exist (critical, bug, warning, suggestion, nitpick)")
+	reviewCmd.Flags().String("tier", "", "Tier to review under (local review; a configured tier name, default: default_tier). With --post the tier comes from the PR's labels")
 	reviewCmd.PersistentFlags().Bool("dry-run", false, "Show prompt without running Claude")
 	rootCmd.AddCommand(reviewCmd)
 }

@@ -1,0 +1,167 @@
+package review
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// localInputsConfig has two tiers (one never reviewed) and intent review on.
+const localInputsConfig = `provider: claude
+review_model: sonnet
+triage_model: haiku
+default_tier: "tier:high"
+tiers:
+  "tier:high":
+    review_model: opus
+  "tier:low":
+    review: false
+intent:
+  enabled: true
+`
+
+// localRepo builds a repository with a main branch and a feature branch one
+// commit ahead, writes configYAML to .codecanary/config.yml, chdirs into it
+// and returns the local diff against main. HOME is a temp dir so no state or
+// global config leaks in.
+func localRepo(t *testing.T, configYAML string) *PRData {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(dir)
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	write("app.go", "package app\n")
+	git("add", ".")
+	git("commit", "-q", "-m", "base")
+	git("checkout", "-q", "-b", "feature")
+	write("app.go", "package app\n\nfunc F() int { return 1 }\n")
+	write(".codecanary/config.yml", configYAML)
+	git("add", ".")
+	git("commit", "-q", "-m", "change")
+	pr, err := FetchLocalDiff("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pr
+}
+
+// runLocal runs a dry-run local review and returns stdout (the prompt),
+// stderr and the error.
+func runLocal(t *testing.T, pr *PRData, opts RunOptions) (stdout, stderr string, err error) {
+	t.Helper()
+	opts.PR = pr
+	opts.DryRun = true
+	opts.ConfigPath = ".codecanary/config.yml"
+	opts.Platform = &LocalPlatform{Branch: pr.HeadBranch}
+	return captureOutput(t, func() error { return Run(opts) })
+}
+
+func captureOutput(t *testing.T, fn func() error) (stdout, stderr string, err error) {
+	t.Helper()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	outR, outW, _ := os.Pipe()
+	errR, errW, _ := os.Pipe()
+	os.Stdout, os.Stderr = outW, errW
+	done := make(chan [2]string)
+	go func() {
+		o, _ := io.ReadAll(outR)
+		e, _ := io.ReadAll(errR)
+		done <- [2]string{string(o), string(e)}
+	}()
+	func() {
+		defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+		err = fn()
+		_ = outW.Close()
+		_ = errW.Close()
+	}()
+	got := <-done
+	return got[0], got[1], err
+}
+
+func TestLocalTierFlag(t *testing.T) {
+	pr := localRepo(t, localInputsConfig)
+
+	// Without the flag: default_tier, as before.
+	_, stderr, err := runLocal(t, pr, RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "Tier tier:high — review model opus") {
+		t.Errorf("default tier not applied:\n%s", stderr)
+	}
+
+	// Naming the tier that is not reviewed skips, as on a PR.
+	stdout, stderr, err := runLocal(t, pr, RunOptions{Tier: "tier:low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "Tier tier:low is not reviewed — skipping") || stdout != "" {
+		t.Errorf("tier:low should skip with no prompt:\nstdout=%q\nstderr=%s", stdout, stderr)
+	}
+
+	// Naming the reviewed tier applies its review model.
+	_, stderr, err = runLocal(t, pr, RunOptions{Tier: "tier:high"})
+	if err != nil || !strings.Contains(stderr, "Tier tier:high — review model opus") {
+		t.Errorf("named tier not applied: err=%v\n%s", err, stderr)
+	}
+}
+
+func TestLocalTierFlagErrors(t *testing.T) {
+	pr := localRepo(t, localInputsConfig)
+	_, _, err := runLocal(t, pr, RunOptions{Tier: "tier:nope"})
+	want := `--tier "tier:nope" is not a configured tier (configured: tier:high, tier:low)`
+	if err == nil || err.Error() != want {
+		t.Errorf("unknown tier error = %v, want %q", err, want)
+	}
+
+	pr = localRepo(t, "provider: claude\nreview_model: sonnet\ntriage_model: haiku\n")
+	_, _, err = runLocal(t, pr, RunOptions{Tier: "tier:high"})
+	want = `--tier "tier:high": the config has no tiers`
+	if err == nil || err.Error() != want {
+		t.Errorf("no-tiers error = %v, want %q", err, want)
+	}
+}
+
+func TestLocalTierContextFiles(t *testing.T) {
+	cfg := `provider: claude
+review_model: sonnet
+triage_model: haiku
+default_tier: "tier:high"
+tiers:
+  "tier:high": {}
+  "tier:adv":
+    context_files: ["ADV.md"]
+`
+	pr := localRepo(t, cfg)
+	if err := os.WriteFile("ADV.md", []byte("ADVERSARIAL-RULES-MARKER\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runLocal(t, pr, RunOptions{Tier: "tier:adv"})
+	if err != nil || !strings.Contains(stdout, "ADVERSARIAL-RULES-MARKER") {
+		t.Errorf("tier context file missing from prompt: err=%v", err)
+	}
+	stdout, _, _ = runLocal(t, pr, RunOptions{})
+	if strings.Contains(stdout, "ADVERSARIAL-RULES-MARKER") {
+		t.Error("default tier must not load the other tier's context file")
+	}
+}
