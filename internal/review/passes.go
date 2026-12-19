@@ -126,9 +126,28 @@ func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
 
 	for i := range passes {
 		p := &passes[i]
-		p.Prompt = withPassNote(src.Build(p.Files, p.Diff, p.Contents), i+1, len(passes), otherFiles(files, p.Files))
+		p.Prompt = src.Build(p.Files, p.Diff, p.Contents)
+		// One pass is one prompt: there are no other passes to tell the
+		// model about.
+		if len(passes) > 1 {
+			p.Prompt = withPassNote(p.Prompt, i+1, len(passes), otherFiles(files, p.Files))
+		}
 	}
 	return passes
+}
+
+// planNote is the line that says how a planned review runs. A plan of one
+// pass is a change that could not be split (a single file too large on its
+// own): it is reviewed in one prompt, trimmed to fit.
+func planNote(passes []reviewPass, maxDiff, maxTotal int) string {
+	if len(passes) == 1 {
+		p := passes[0]
+		if len(p.Truncated)+len(p.DiffOnly) > 0 {
+			return fmt.Sprintf("Change is over max_diff_size (%d) or max_total_size (%d) and cannot be split — reviewing it in one prompt, trimmed to fit, so partially\n", maxDiff, maxTotal)
+		}
+		return fmt.Sprintf("Change is over max_diff_size (%d) or max_total_size (%d) and cannot be split — reviewing it in one prompt\n", maxDiff, maxTotal)
+	}
+	return fmt.Sprintf("Change is over max_diff_size (%d) or max_total_size (%d) — reviewing it in %d passes\n", maxDiff, maxTotal, len(passes))
 }
 
 // otherFiles returns the files of all that are not in mine, in order.

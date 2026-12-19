@@ -416,8 +416,8 @@ func fixRefPrefix(prNumber int) string {
 // withPassNote adds to a review prompt the section that tells the model it
 // sees pass n of total of a change too large for one prompt, and names the
 // change's other files (up to maxPassNoteFiles) so it can still reason about
-// cross-file effects. The section goes before "## Output Format". A prompt
-// that fits in one pass never carries it.
+// cross-file effects. The section goes before "## Output Format". Only a
+// plan of two or more passes adds it (planPasses).
 func withPassNote(prompt string, n, total int, others []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Review Pass %d of %d\n", n, total)

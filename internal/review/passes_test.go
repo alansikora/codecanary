@@ -120,6 +120,58 @@ func TestPlanPassesTrimsOnlyAFileTooLargeAlone(t *testing.T) {
 	}
 }
 
+// A change that is one file too large on its own cannot be split: the plan
+// has one pass, its prompt is the plain prompt (no pass note claiming other
+// passes), and the stderr line says it is reviewed in one prompt, trimmed.
+func TestPlanPassesOneFileTooLargeIsOnePlainPrompt(t *testing.T) {
+	src := passSource(map[string]string{"big.go": strings.Repeat("a long line of generated code\n", 40)})
+	passes := planPasses(src, 300, 1<<20)
+	if len(passes) != 1 {
+		t.Fatalf("passes = %d, want 1", len(passes))
+	}
+	p := passes[0]
+	if want := src.Build(p.Files, p.Diff, p.Contents); p.Prompt != want {
+		t.Errorf("one-pass prompt is not the plain prompt:\n%s", p.Prompt)
+	}
+	if strings.Contains(p.Prompt, "## Review Pass") {
+		t.Error("a one-pass prompt carries a pass note")
+	}
+	if !reflect.DeepEqual(p.Truncated, []string{"big.go"}) {
+		t.Errorf("truncated = %v, want [big.go]", p.Truncated)
+	}
+	if got, want := planNote(passes, 300, 1<<20), "Change is over max_diff_size (300) or max_total_size (1048576) and cannot be split — reviewing it in one prompt, trimmed to fit, so partially\n"; got != want {
+		t.Errorf("planNote = %q, want %q", got, want)
+	}
+	several := planPasses(passSource(smallFiles()), 250, 1<<20)
+	if got, want := planNote(several, 250, 1<<20), fmt.Sprintf("Change is over max_diff_size (250) or max_total_size (1048576) — reviewing it in %d passes\n", len(several)); got != want {
+		t.Errorf("planNote = %q, want %q", got, want)
+	}
+}
+
+// Through Run, a one-file change too large on its own is one review call
+// with no pass note, and the review is partial for the trimmed file.
+func TestMultiPassOneFileTooLargeIsOneCall(t *testing.T) {
+	r := newPassRun(t, map[string]string{"big.go": strings.Repeat("a long line of generated code\n", 40)}, answerEveryFile)
+	r.cfg.MaxDiffSize = 300
+	err := r.run()
+	var partial *PartialReviewError
+	if !errors.As(err, &partial) {
+		t.Fatalf("Run = %v, want a PartialReviewError", err)
+	}
+	if want := []UnreadFile{{Path: "big.go", Reason: UnreadDiffTruncated}}; !reflect.DeepEqual(partial.Unread, want) {
+		t.Errorf("unread = %+v, want %+v", partial.Unread, want)
+	}
+	if len(r.model.prompts) != 1 {
+		t.Fatalf("review calls = %d, want 1", len(r.model.prompts))
+	}
+	if strings.Contains(r.model.prompts[0], "## Review Pass") {
+		t.Error("the one review prompt carries a pass note")
+	}
+	if n := len(r.p.published.Findings); n != 1 {
+		t.Errorf("findings = %d, want 1", n)
+	}
+}
+
 // The pass note names at most maxPassNoteFiles other files and stays out of
 // a prompt without passes.
 func TestWithPassNoteCapsTheOtherFiles(t *testing.T) {

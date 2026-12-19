@@ -585,12 +585,21 @@ func run(opts RunOptions, published *bool) (err error) {
 	}
 
 	// 5b. A MultiPass review splits a change that does not fit one prompt
-	// into passes (nil when it fits: the one prompt above is sent).
+	// into passes (nil when it fits: the one prompt above is sent). A plan
+	// of one pass is the one prompt, trimmed: it is sent as a single call.
 	var passes []reviewPass
 	if opts.MultiPass && !opts.ReplyOnly && src != nil {
 		passes = planPasses(src, cfg.EffectiveMaxDiffSize(), cfg.EffectiveMaxTotalSize())
 		if len(passes) > 0 {
-			fmt.Fprintf(os.Stderr, "Change is over max_diff_size (%d) or max_total_size (%d) — reviewing it in %d passes\n", cfg.EffectiveMaxDiffSize(), cfg.EffectiveMaxTotalSize(), len(passes))
+			fmt.Fprint(os.Stderr, planNote(passes, cfg.EffectiveMaxDiffSize(), cfg.EffectiveMaxTotalSize()))
+		}
+		for _, p := range passes {
+			rctx.Coverage.TruncatedDiff = addUnique(rctx.Coverage.TruncatedDiff, p.Truncated...)
+			rctx.Coverage.DiffOnly = addUnique(rctx.Coverage.DiffOnly, p.DiffOnly...)
+		}
+		if len(passes) == 1 {
+			prompt = passes[0].Prompt
+			passes = nil
 		}
 	}
 
@@ -633,10 +642,6 @@ func run(opts RunOptions, published *bool) (err error) {
 				return err
 			}
 			findings = res.Findings
-			for _, p := range passes {
-				rctx.Coverage.TruncatedDiff = addUnique(rctx.Coverage.TruncatedDiff, p.Truncated...)
-				rctx.Coverage.DiffOnly = addUnique(rctx.Coverage.DiffOnly, p.DiffOnly...)
-			}
 			rctx.Coverage.PassFailed = addUnique(rctx.Coverage.PassFailed, res.Unread...)
 		} else {
 			var lost bool
