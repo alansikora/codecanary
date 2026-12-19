@@ -47,8 +47,8 @@ func NewStateStore(flag string) (StateStore, error) {
 	return StateStore{override: abs}, nil
 }
 
-// Overridden reports whether the caller chose the state directory.
-func (s StateStore) Overridden() bool { return s.override != "" }
+// overridden reports whether the caller chose the state directory.
+func (s StateStore) overridden() bool { return s.override != "" }
 
 // Dir returns the directory that holds the <branch>.json state files. With
 // the default layout this is the repo-scoped directory (or the legacy one
@@ -94,7 +94,7 @@ func (s StateStore) Save(branch string, state *LocalState) error {
 	preferred, legacy := s.filePaths(branch)
 
 	dirMode := os.FileMode(0o755)
-	if s.Overridden() {
+	if s.overridden() {
 		dirMode = 0o700
 	}
 	if err := os.MkdirAll(filepath.Dir(preferred), dirMode); err != nil {
@@ -132,7 +132,7 @@ func (s StateStore) Save(branch string, state *LocalState) error {
 // safety.
 func (s StateStore) filePaths(branch string) (preferred, legacy string) {
 	safe := strings.ReplaceAll(branch, "/", "-") + ".json"
-	if s.Overridden() {
+	if s.overridden() {
 		p := filepath.Join(s.override, safe)
 		return p, p
 	}

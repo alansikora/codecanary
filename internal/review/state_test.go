@@ -331,8 +331,8 @@ func TestNewStateStorePrecedence(t *testing.T) {
 
 	t.Setenv(StateDirEnvVar, "")
 	s, err := NewStateStore("")
-	if err != nil || s.Overridden() {
-		t.Fatalf("no flag, no env: overridden=%v err=%v, want default layout", s.Overridden(), err)
+	if err != nil || s.overridden() {
+		t.Fatalf("no flag, no env: overridden=%v err=%v, want default layout", s.overridden(), err)
 	}
 
 	t.Setenv(StateDirEnvVar, envDir)
