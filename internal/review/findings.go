@@ -52,6 +52,9 @@ type ReviewResult struct {
 	// Tree is the git tree of the working tree a local review read; empty
 	// for a PR review.
 	Tree string `json:"tree,omitempty"`
+	// MergeBase is the commit a local review diffed that tree against;
+	// empty for a pull request.
+	MergeBase string `json:"merge_base,omitempty"`
 	// Coverage lists changed files the review did not see in full; nil when
 	// every file was reviewed with its full contents.
 	Coverage *ReviewCoverage `json:"coverage,omitempty"`

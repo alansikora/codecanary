@@ -97,13 +97,40 @@ func WorkingTreeSnapshot() (string, error) {
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
-	if _, err := run("read-tree", "HEAD"); err != nil {
-		return "", err
+	// Start from a copy of the user's index when there is one: it carries
+	// the stat cache, so `git add -A` re-hashes only what changed instead of
+	// every file. The resulting tree is the same either way, since `add -A`
+	// makes the temporary index match the working tree. If that fails for
+	// any reason, build the index from HEAD.
+	seeded := copyUserIndex(filepath.Join(dir, "index"))
+	if seeded {
+		if _, err := run("add", "-A"); err != nil {
+			seeded = false
+		}
 	}
-	if _, err := run("add", "-A"); err != nil {
-		return "", err
+	if !seeded {
+		if _, err := run("read-tree", "HEAD"); err != nil {
+			return "", err
+		}
+		if _, err := run("add", "-A"); err != nil {
+			return "", err
+		}
 	}
 	return run("write-tree")
+}
+
+// copyUserIndex copies the repository's index file to dst and reports
+// whether it did. The user's index is only read.
+func copyUserIndex(dst string) bool {
+	path, err := gitOutput("rev-parse", "--git-path", "index")
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(strings.TrimSpace(path))
+	if err != nil {
+		return false
+	}
+	return os.WriteFile(dst, data, 0o600) == nil
 }
 
 // treeExists reports whether sha names a tree object in the local object store.

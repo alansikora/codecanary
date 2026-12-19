@@ -11,11 +11,12 @@ type LocalPlatform struct {
 	OutputFormat  string    // user-requested output format (may be empty)
 	savedFindings []Finding // original findings from state, indexed parallel to threads
 	previousTree  string    // working-tree snapshot of the previous review, "" for older state
+	previousBase  string    // merge-base the previous review diffed against
 }
 
 func (l *LocalPlatform) LoadPreviousFindings() ([]ReviewThread, string, int) {
 	l.savedFindings = nil
-	l.previousTree = ""
+	l.previousTree, l.previousBase = "", ""
 	state, err := LoadLocalState(l.Branch)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not load local state: %v\n", err)
@@ -26,7 +27,7 @@ func (l *LocalPlatform) LoadPreviousFindings() ([]ReviewThread, string, int) {
 
 	fmt.Fprintf(os.Stderr, "Found previous local review at %s (%d findings)\n", shortSHA(state.SHA), len(state.Findings))
 	l.savedFindings = state.Findings
-	l.previousTree = state.Tree
+	l.previousTree, l.previousBase = state.Tree, state.MergeBase
 	threads := findingsToKnownIssues(state.Findings)
 	return threads, state.SHA, len(state.Findings)
 }
@@ -63,10 +64,11 @@ func (l *LocalPlatform) SaveState(result *ReviewResult, stillOpen []Finding, _ b
 	allFindings := combineFindings(stillOpen, result.Findings)
 
 	if err := SaveLocalState(l.Branch, &LocalState{
-		SHA:      result.SHA,
-		Tree:     result.Tree,
-		Branch:   l.Branch,
-		Findings: allFindings,
+		SHA:       result.SHA,
+		Tree:      result.Tree,
+		MergeBase: result.MergeBase,
+		Branch:    l.Branch,
+		Findings:  allFindings,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not save local state: %v\n", err)
 	}
@@ -76,9 +78,11 @@ func (l *LocalPlatform) SaveState(result *ReviewResult, stillOpen []Finding, _ b
 func (l *LocalPlatform) GetIncrementalDiff(previousSHA string, pr *PRData) (string, error) {
 	// The previous round saved the working-tree snapshot it read: the exact
 	// increment is the diff between the two snapshots, uncommitted changes
-	// included. Older state files (or a pruned tree object) take the
-	// commit-based path below.
-	if l.previousTree != "" && pr.TreeSHA != "" && treeExists(l.previousTree) {
+	// included. That holds only while the branch sits on the same
+	// merge-base: after a rebase the snapshots also differ by the base's own
+	// changes, which the commit-based path below filters out. Older state
+	// files and a pruned tree object take that path too.
+	if l.previousTree != "" && pr.TreeSHA != "" && l.previousBase == pr.MergeBaseSHA && treeExists(l.previousTree) {
 		return gitOutput("diff", l.previousTree, pr.TreeSHA)
 	}
 

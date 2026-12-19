@@ -197,7 +197,7 @@ func TestLocalIncrementalDiffByTrees(t *testing.T) {
 	}
 	head := r.git("rev-parse", "HEAD")
 	w := &LocalPlatform{Branch: "feature"}
-	if err := w.SaveState(&ReviewResult{SHA: head, Tree: first.TreeSHA}, nil, false); err != nil {
+	if err := w.SaveState(&ReviewResult{SHA: head, Tree: first.TreeSHA, MergeBase: first.MergeBaseSHA}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -224,7 +224,7 @@ func TestLocalIncrementalDiffByTrees(t *testing.T) {
 	same, _ := FetchLocalDiff("main")
 	p2 := &LocalPlatform{Branch: "feature"}
 	p2.LoadPreviousFindings()
-	if inc, err := p2.GetIncrementalDiff(head, &PRData{TreeSHA: first.TreeSHA, Files: same.Files}); err != nil || inc != "" {
+	if inc, err := p2.GetIncrementalDiff(head, &PRData{TreeSHA: first.TreeSHA, MergeBaseSHA: first.MergeBaseSHA, Files: same.Files}); err != nil || inc != "" {
 		t.Errorf("unchanged tree: diff %q err %v", inc, err)
 	}
 }
@@ -274,5 +274,43 @@ func TestLocalIncrementalMissingTreeFallsBack(t *testing.T) {
 	inc, err := p.GetIncrementalDiff(prevSHA, pr)
 	if err != nil || !strings.Contains(inc, "+more") {
 		t.Errorf("fallback diff = %q err %v", inc, err)
+	}
+}
+
+// After a rebase the two snapshots also differ by the base's own changes, so
+// the tree-to-tree diff is not used: the commit-based path filters them out.
+func TestLocalIncrementalDiffAfterRebaseIgnoresBaseChanges(t *testing.T) {
+	r := localRepo(t)
+	t.Setenv("HOME", t.TempDir())
+	r.write("a.txt", "one\nTWO\nthree\n")
+	reviewed := r.commitAll("first")
+	first, err := FetchLocalDiff("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &LocalPlatform{Branch: "feature"}
+	if err := w.SaveState(&ReviewResult{SHA: reviewed, Tree: first.TreeSHA, MergeBase: first.MergeBaseSHA}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// The base moves, and the branch is rebased onto it without other changes.
+	r.git("checkout", "-q", "main")
+	r.write("base-only.txt", "from the base\n")
+	r.commitAll("base moves")
+	r.git("checkout", "-q", "feature")
+	r.git("rebase", "-q", "main")
+
+	second, err := FetchLocalDiff("main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &LocalPlatform{Branch: "feature"}
+	_, prevSHA, _ := p.LoadPreviousFindings()
+	inc, err := p.GetIncrementalDiff(prevSHA, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(inc, "base-only.txt") {
+		t.Errorf("incremental diff carries the base's own change:\n%s", inc)
 	}
 }
