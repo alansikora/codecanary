@@ -80,7 +80,7 @@ There is a **single `Run()` function** — not separate paths for GitHub vs. loc
 3. Create providers via `NewProviderForRole()` (factory, provider-agnostic)
 4. Load previous findings via `platform.LoadPreviousFindings()`
 5. If incremental: triage threads, evaluate via provider, handle resolutions
-6. Build and execute main review prompt
+6. Build and execute main review prompt (a local review splits a change too large for one prompt into passes and merges their findings — `passes.go`, `RunOptions.MultiPass`)
 7. Parse findings, filter non-actionable
 8. `platform.Publish()` → `platform.SaveState()` → `platform.ReportUsage()`
 

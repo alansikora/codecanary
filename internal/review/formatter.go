@@ -415,6 +415,7 @@ func coverageGroups(c *ReviewCoverage) []coverageGroup {
 	for _, g := range []coverageGroup{
 		{"Reviewed from the diff only (contents over `max_file_size` / `max_total_size`, or a symlink)", c.DiffOnly},
 		{"Diff truncated (over `max_diff_size`)", c.TruncatedDiff},
+		{"Not reviewed (its review pass failed or was skipped for `max_budget_usd`)", c.PassFailed},
 	} {
 		if len(g.Files) > 0 {
 			groups = append(groups, g)
@@ -431,7 +432,7 @@ func renderCoverageNote(c *ReviewCoverage) string {
 	if len(groups) == 0 {
 		return ""
 	}
-	n := len(c.DiffOnly) + len(c.TruncatedDiff)
+	n := len(c.DiffOnly) + len(c.TruncatedDiff) + len(c.PassFailed)
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n<details>\n<summary>\u2139\uFE0F Review coverage: %d file%s reviewed partially</summary>\n\n", n, pluralS(n))
 	for _, g := range groups {

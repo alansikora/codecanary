@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -29,6 +30,14 @@ type RunOptions struct {
 	Version        string         // binary version (for telemetry)
 	PR             *PRData        // pre-fetched PRData (used in local mode)
 	Platform       ReviewPlatform // environment adapter (GitHub or local)
+	// MultiPass reads the whole change: when it does not fit one prompt
+	// (max_diff_size, max_total_size) it is reviewed in several passes
+	// instead of trimmed, and a review that still could not read every file
+	// whole ends with a PartialReviewError. Set by the local review.
+	MultiPass bool
+	// AllowPartial accepts a partial MultiPass review: the note is still
+	// printed, but no PartialReviewError is returned.
+	AllowPartial bool
 }
 
 // FailOnSeverityError is returned when --fail-on is set and findings at or
@@ -133,7 +142,11 @@ type reviewContext struct {
 // and by tier; tier may be nil) from rules.Root, loads file contents, and
 // resolves the Claude environment. It also scopes pr.Diff for the prompt and
 // records in Coverage which files the prompt does not show in full. Both the PR and local paths use this.
-func prepareReview(pr *PRData, rules *RuleSources, tier *Tier) (*reviewContext, error) {
+//
+// With multiPass the contents of every file under max_file_size are loaded
+// and pr.Diff is not trimmed: max_total_size and max_diff_size are applied
+// per review pass instead (planPasses).
+func prepareReview(pr *PRData, rules *RuleSources, tier *Tier, multiPass bool) (*reviewContext, error) {
 	cfg := rules.Config
 	projectDocs := readProjectDocsFrom(rules.Root, pr.Files)
 	ctxFiles, err := readContextFiles(rules.Root, cfg, pr.Files, tier, cfg.EffectiveMaxFileSize())
@@ -159,8 +172,12 @@ func prepareReview(pr *PRData, rules *RuleSources, tier *Tier) (*reviewContext, 
 		fmt.Fprintf(os.Stderr, "Loaded %d project doc(s) for review context\n", len(projectDocs))
 	}
 
-	fc := FetchFileContents(pr.Files, cfg.Ignore, cfg.EffectiveMaxFileSize(), cfg.EffectiveMaxTotalSize())
-	coverage := scopePRForPrompt(pr, fc, cfg.EffectiveMaxDiffSize())
+	maxTotal, maxDiff := cfg.EffectiveMaxTotalSize(), cfg.EffectiveMaxDiffSize()
+	if multiPass {
+		maxTotal, maxDiff = math.MaxInt, 0
+	}
+	fc := FetchFileContents(pr.Files, cfg.Ignore, cfg.EffectiveMaxFileSize(), maxTotal)
+	coverage := scopePRForPrompt(pr, fc, maxDiff)
 
 	return &reviewContext{
 		Config:      cfg,
@@ -317,9 +334,11 @@ func Run(opts RunOptions) error {
 }
 
 // isRunFailure reports whether Run's error means the review did not finish.
+// A --fail-on threshold hit and a partial review are finished reviews.
 func isRunFailure(err error) bool {
 	var failOn *FailOnSeverityError
-	return err != nil && !errors.As(err, &failOn)
+	var partial *PartialReviewError
+	return err != nil && !errors.As(err, &failOn) && !errors.As(err, &partial)
 }
 
 // run is the review pipeline behind Run.
@@ -382,8 +401,7 @@ func run(opts RunOptions, published *bool) (err error) {
 	}
 	ownsStatus := !opts.ReplyOnly && !opts.DryRun
 	defer func() {
-		var failOn *FailOnSeverityError
-		if err != nil && ownsStatus && !*published && !errors.As(err, &failOn) {
+		if ownsStatus && !*published && isRunFailure(err) {
 			platform.SetRunStatus(headSHA, "error", errorStatusDescription(err))
 		}
 	}()
@@ -471,7 +489,7 @@ func run(opts RunOptions, published *bool) (err error) {
 	}
 
 	// 3e. Prepare shared review context.
-	rctx, err := prepareReview(pr, rules, tier)
+	rctx, err := prepareReview(pr, rules, tier, opts.MultiPass)
 	if err != nil {
 		return err
 	}
@@ -528,6 +546,7 @@ func run(opts RunOptions, published *bool) (err error) {
 	}
 
 	// 5. Triage & build prompt.
+	var src *promptSource // what the review prompt is built from; nil when there is none
 	var prompt string
 	var fixed []fixedThread
 	var stillOpenFindings []Finding
@@ -539,7 +558,7 @@ func run(opts RunOptions, published *bool) (err error) {
 	isIncremental := previousSHA != ""
 
 	if isIncremental {
-		prompt, fixed, stillOpenFindings, incrementalDiff = runTriage(
+		src, fixed, stillOpenFindings, incrementalDiff = runTriage(
 			pr, cfg, rctx.ProjectDocs, triageProvider, tracker, platform,
 			reviewThreads, previousSHA, startIndex, opts,
 		)
@@ -550,83 +569,83 @@ func run(opts RunOptions, published *bool) (err error) {
 			label = fmt.Sprintf("PR #%d", opts.PRNumber)
 		}
 		Stderrf(ansiBold, "Reviewing %s...\n", label)
-		prompt = BuildPrompt(pr, cfg, startIndex, rctx.ProjectDocs)
+		src = &promptSource{
+			Files:    pr.Files,
+			Diff:     pr.Diff,
+			Contents: pr.FileContents,
+			Build: func(files []string, diff string, contents map[string]string) string {
+				view := *pr
+				view.Files, view.Diff, view.FileContents = files, diff, contents
+				return BuildPrompt(&view, cfg, startIndex, rctx.ProjectDocs)
+			},
+		}
+	}
+	if src != nil {
+		prompt = src.prompt()
 	}
 
-	// 6. Dry run — print prompt and return.
+	// 5b. A MultiPass review splits a change that does not fit one prompt
+	// into passes (nil when it fits: the one prompt above is sent).
+	var passes []reviewPass
+	if opts.MultiPass && !opts.ReplyOnly && src != nil {
+		passes = planPasses(src, cfg.EffectiveMaxDiffSize(), cfg.EffectiveMaxTotalSize())
+		if len(passes) > 0 {
+			fmt.Fprintf(os.Stderr, "Change is over max_diff_size (%d) or max_total_size (%d) — reviewing it in %d passes\n", cfg.EffectiveMaxDiffSize(), cfg.EffectiveMaxTotalSize(), len(passes))
+		}
+	}
+
+	// 6. Dry run — print prompt and return. Several passes are printed in
+	// order, separated by a "---" line.
 	if opts.DryRun {
-		if prompt != "" {
+		if len(passes) > 0 {
+			for i, p := range passes {
+				if i > 0 {
+					fmt.Print("\n---\n\n")
+				}
+				fmt.Print(p.Prompt)
+			}
+		} else if prompt != "" {
 			fmt.Print(prompt)
 		}
 		return nil
 	}
 
-	if prompt != "" {
+	if prompt != "" && len(passes) == 0 {
 		fmt.Fprintf(os.Stderr, "Prompt size: %d bytes\n", len(prompt))
 	}
 
-	// 7. Budget check & LLM call.
+	// 7. Budget check & LLM call. A MultiPass review records the files of
+	// a call that did not complete as not read (Coverage.PassFailed).
 	var findings []Finding
-	if !opts.ReplyOnly && prompt != "" {
+	if !opts.ReplyOnly && prompt != "" && len(passes) == 0 {
 		if err := CheckBudget(tracker, cfg.MaxBudgetUSD); err != nil {
 			fmt.Fprintf(os.Stderr, "Skipping review call: %v\n", err)
 			prompt = ""
+			if opts.MultiPass {
+				rctx.Coverage.PassFailed = addUnique(rctx.Coverage.PassFailed, src.Files...)
+			}
 		}
 	}
 	if !opts.ReplyOnly && prompt != "" {
-		callReview := func(p string) (*providerResult, error) {
-			out, err := reviewProvider.Run(context.Background(), p, RunOpts{
-				MaxBudgetUSD: cfg.MaxBudgetUSD,
-				Timeout:      cfg.EffectiveTimeout(),
-			})
-			if err != nil {
-				return nil, err
-			}
-			trackUsage(tracker, out, "review")
-			if out.Truncated {
-				Stderrf(ansiYellow, "Warning: review response was truncated — findings may be incomplete\n")
-			}
-			return out, nil
-		}
-		claudeOut, err := callReview(prompt)
-		if err != nil {
-			return err
-		}
-
-		findings, err = processFindings(claudeOut.Text, pr, isIncremental)
-		// An answer with no ```json fence at all (the model said "no
-		// findings" in prose) gets one retry that asks for the fenced
-		// array. Prose is never read as zero findings: it may describe
-		// real ones. A second answer without a fence fails as before.
-		if err != nil && !claudeOut.Truncated && errors.Is(err, ErrNoJSONFence) {
-			if bErr := CheckBudget(tracker, cfg.MaxBudgetUSD); bErr != nil {
-				return fmt.Errorf("%w (not retried: %v)", err, bErr)
-			}
-			Stderrf(ansiYellow, "Review answer had no ```json code fence — asking once more for the JSON array\n")
-			claudeOut, err = callReview(WithFenceRetry(prompt))
+		if len(passes) > 0 {
+			res, err := runPasses(passes, reviewProvider, pr, isIncremental, cfg, tracker, opts.PRNumber, startIndex)
 			if err != nil {
 				return err
 			}
-			findings, err = processFindings(claudeOut.Text, pr, isIncremental)
-		}
-		if err != nil {
-			if !claudeOut.Truncated {
+			findings = res.Findings
+			for _, p := range passes {
+				rctx.Coverage.TruncatedDiff = addUnique(rctx.Coverage.TruncatedDiff, p.Truncated...)
+				rctx.Coverage.DiffOnly = addUnique(rctx.Coverage.DiffOnly, p.DiffOnly...)
+			}
+			rctx.Coverage.PassFailed = addUnique(rctx.Coverage.PassFailed, res.Unread...)
+		} else {
+			var lost bool
+			findings, lost, err = reviewCall(reviewProvider, prompt, pr, isIncremental, cfg, tracker)
+			if err != nil {
 				return err
 			}
-			// Truncation broke the JSON — salvage any complete findings
-			// and run them through the same validation pipeline.
-			if salvaged, sErr := ParseFindingsSalvage(claudeOut.Text); sErr == nil && len(salvaged) > 0 {
-				prepareBodyFindings(salvaged, pr)
-				findings = validateFindings(salvaged, pr.Files, pr.ValidationDiff())
-				if isIncremental {
-					for i := range findings {
-						findings[i].Status = "new"
-					}
-				}
-				Stderrf(ansiYellow, "Salvaged %d finding(s) from truncated response\n", len(findings))
-			} else {
-				Stderrf(ansiYellow, "Could not parse truncated response — proceeding with no findings\n")
-				findings = nil
+			if lost && opts.MultiPass {
+				rctx.Coverage.PassFailed = addUnique(rctx.Coverage.PassFailed, src.Files...)
 			}
 		}
 		// Before the filters below, which treat non-blocking findings and
@@ -704,6 +723,13 @@ func run(opts RunOptions, published *bool) (err error) {
 		}
 	}
 
+	// 11c. A MultiPass review that did not read every file whole says so,
+	// and fails unless the caller accepts a partial review.
+	var partialErr error
+	if opts.MultiPass {
+		partialErr = checkPartial(rctx.Coverage, opts.AllowPartial)
+	}
+
 	// 12. Anonymous telemetry (fire-and-forget).
 	if !opts.DryRun && telemetry.Enabled() {
 		calls := tracker.Calls()
@@ -745,7 +771,71 @@ func run(opts RunOptions, published *bool) (err error) {
 		})
 	}
 
-	return failOnErr
+	return joinFinished(failOnErr, partialErr)
+}
+
+// reviewCall sends one review prompt and returns its validated findings: the
+// call, one retry when the answer has no ```json fence, and salvage of a
+// truncated answer. lost is true when a truncated answer could not be parsed
+// at all: the call ends with no findings, though the model may have raised
+// some.
+func reviewCall(reviewProvider ModelProvider, prompt string, pr *PRData, isIncremental bool, cfg *ReviewConfig, tracker *UsageTracker) (findings []Finding, lost bool, err error) {
+	callReview := func(p string) (*providerResult, error) {
+		out, err := reviewProvider.Run(context.Background(), p, RunOpts{
+			MaxBudgetUSD: cfg.MaxBudgetUSD,
+			Timeout:      cfg.EffectiveTimeout(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		trackUsage(tracker, out, "review")
+		if out.Truncated {
+			Stderrf(ansiYellow, "Warning: review response was truncated — findings may be incomplete\n")
+		}
+		return out, nil
+	}
+	claudeOut, err := callReview(prompt)
+	if err != nil {
+		return nil, false, err
+	}
+
+	findings, err = processFindings(claudeOut.Text, pr, isIncremental)
+	// An answer with no ```json fence at all (the model said "no
+	// findings" in prose) gets one retry that asks for the fenced
+	// array. Prose is never read as zero findings: it may describe
+	// real ones. A second answer without a fence fails as before.
+	if err != nil && !claudeOut.Truncated && errors.Is(err, ErrNoJSONFence) {
+		if bErr := CheckBudget(tracker, cfg.MaxBudgetUSD); bErr != nil {
+			return nil, false, fmt.Errorf("%w (not retried: %v)", err, bErr)
+		}
+		Stderrf(ansiYellow, "Review answer had no ```json code fence — asking once more for the JSON array\n")
+		claudeOut, err = callReview(WithFenceRetry(prompt))
+		if err != nil {
+			return nil, false, err
+		}
+		findings, err = processFindings(claudeOut.Text, pr, isIncremental)
+	}
+	if err != nil {
+		if !claudeOut.Truncated {
+			return nil, false, err
+		}
+		// Truncation broke the JSON — salvage any complete findings
+		// and run them through the same validation pipeline.
+		if salvaged, sErr := ParseFindingsSalvage(claudeOut.Text); sErr == nil && len(salvaged) > 0 {
+			prepareBodyFindings(salvaged, pr)
+			findings = validateFindings(salvaged, pr.Files, pr.ValidationDiff())
+			if isIncremental {
+				for i := range findings {
+					findings[i].Status = "new"
+				}
+			}
+			Stderrf(ansiYellow, "Salvaged %d finding(s) from truncated response\n", len(findings))
+		} else {
+			Stderrf(ansiYellow, "Could not parse truncated response — proceeding with no findings\n")
+			return nil, true, nil
+		}
+	}
+	return findings, false, nil
 }
 
 // publishRoundLimitWithNothingOpen settles a run past the round limit that
@@ -766,15 +856,16 @@ func publishRoundLimitWithNothingOpen(platform ReviewPlatform, pr *PRData, opts 
 }
 
 // runTriage handles the incremental review: classify previous threads, evaluate
-// via LLM, handle resolutions, and build the incremental prompt.
-// Returns the prompt, fixed threads, still-open findings, and the incremental
-// diff the prompt reviewed ("" when it fell back to the full PR diff).
+// via LLM, handle resolutions, and gather what the incremental prompt is built
+// from. Returns the prompt's source (nil when there is no prompt), fixed
+// threads, still-open findings, and the incremental diff the prompt reviewed
+// ("" when it fell back to the full PR diff).
 func runTriage(
 	pr *PRData, cfg *ReviewConfig, projectDocs map[string]string,
 	triageProvider ModelProvider, tracker *UsageTracker, platform ReviewPlatform,
 	reviewThreads []ReviewThread, previousSHA string, startIndex int,
 	opts RunOptions,
-) (string, []fixedThread, []Finding, string) {
+) (*promptSource, []fixedThread, []Finding, string) {
 	if len(reviewThreads) > 0 {
 		Stderrf(ansiBold, "Re-evaluating %d unresolved thread(s) (base %s)...\n", len(reviewThreads), shortSHA(previousSHA))
 	} else {
@@ -866,7 +957,7 @@ func runTriage(
 	}
 
 	if opts.ReplyOnly {
-		return "", fixed, nil, ""
+		return nil, fixed, nil, ""
 	}
 
 	// Phase 2: Build review prompt for new findings.
@@ -935,7 +1026,10 @@ func runTriage(
 		fmt.Fprintf(os.Stderr, "%d finding(s) resolved by code changes\n", resolved)
 	}
 
-	var prompt string
+	build := func(files []string, diff string, contents map[string]string) string {
+		return BuildIncrementalPrompt(diff, cfg, unresolved, opts.PRNumber, startIndex, contents, files, resolvedCtx, projectDocs, intent)
+	}
+	var src *promptSource
 	if diffErr != nil {
 		// No incremental diff available — fall back to full PR diff but pass
 		// known issues so the LLM avoids duplicating them.
@@ -944,11 +1038,11 @@ func runTriage(
 			fbPlural = ""
 		}
 		Stderrf(ansiBold, "Falling back to full review (%d known issue%s excluded)...\n", len(unresolved), fbPlural)
-		prompt = BuildIncrementalPrompt(pr.Diff, cfg, unresolved, opts.PRNumber, startIndex, pr.FileContents, pr.Files, resolvedCtx, projectDocs, intent)
+		src = &promptSource{Files: pr.Files, Diff: pr.Diff, Contents: pr.FileContents, Build: build}
 	} else if strings.TrimSpace(incrementalDiff) == "" {
 		// No new changes — return previous findings as still-open.
 		Stderrf(ansiGreen, "No new changes since last review\n")
-		return "", fixed, stillOpenFindings, ""
+		return nil, fixed, stillOpenFindings, ""
 	} else {
 		incFiles := FilesFromDiff(incrementalDiff)
 		incContents := make(map[string]string, len(incFiles))
@@ -962,13 +1056,13 @@ func runTriage(
 			plural = ""
 		}
 		Stderrf(ansiBold, "Reviewing incremental changes (%d known issue%s excluded)...\n", len(unresolved), plural)
-		prompt = BuildIncrementalPrompt(incrementalDiff, cfg, unresolved, opts.PRNumber, startIndex, incContents, incFiles, resolvedCtx, projectDocs, intent)
+		src = &promptSource{Files: incFiles, Diff: incrementalDiff, Contents: incContents, Build: build}
 	}
 
 	if diffErr != nil {
-		return prompt, fixed, stillOpenFindings, ""
+		return src, fixed, stillOpenFindings, ""
 	}
-	return prompt, fixed, stillOpenFindings, incrementalDiff
+	return src, fixed, stillOpenFindings, incrementalDiff
 }
 
 // threadFinding returns the finding behind threads[i], marked "still open".

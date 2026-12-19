@@ -1,0 +1,273 @@
+package review
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// A review that may split its change into passes (RunOptions.MultiPass, set
+// by a local review) reads every file it can instead of trimming the change
+// to one prompt. When the change does not fit max_diff_size and
+// max_total_size, its files are packed into groups that each fit, the review
+// prompt runs once per group, and the findings are merged. Only a file that
+// cannot be read whole on its own (its diff alone over max_diff_size, its
+// contents over max_file_size) or whose pass did not complete is left partial.
+
+// promptSource is what a review prompt is built from: the files it lists, the
+// diff it shows and their contents. Build renders the prompt for any subset,
+// so a change that does not fit one prompt can be reviewed in passes.
+type promptSource struct {
+	Files    []string
+	Diff     string
+	Contents map[string]string
+	Build    func(files []string, diff string, contents map[string]string) string
+}
+
+// prompt renders the prompt for the whole source.
+func (s *promptSource) prompt() string {
+	return s.Build(s.Files, s.Diff, s.Contents)
+}
+
+// reviewPass is one group of files reviewed in its own prompt.
+type reviewPass struct {
+	Files    []string
+	Diff     string
+	Contents map[string]string
+	// Truncated files had their diff trimmed to max_diff_size: alone, it
+	// was over the limit.
+	Truncated []string
+	// DiffOnly files had their contents left out: alone, they were over
+	// max_total_size.
+	DiffOnly []string
+	Prompt   string
+}
+
+// maxPassNoteFiles caps how many of the change's other files a pass prompt
+// names.
+const maxPassNoteFiles = 50
+
+// planPasses splits src into review passes when it does not fit one prompt:
+// its diff is over maxDiff or its files' contents are over maxTotal. It
+// returns nil when src fits, so the caller sends the one prompt it already
+// has.
+//
+// Files are taken in path order, so files of the same directory stay
+// together, and packed greedily: a pass takes the next file while its diff
+// and contents still fit. A file whose own diff is over maxDiff gets a pass
+// of its own with its diff trimmed (capDiff); one whose own contents are over
+// maxTotal gets a pass of its own without them. The plan is deterministic for
+// a given source and limits.
+func planPasses(src *promptSource, maxDiff, maxTotal int) []reviewPass {
+	contentsSize := func(files []string) int {
+		n := 0
+		for _, f := range files {
+			n += len(src.Contents[f])
+		}
+		return n
+	}
+	if len(src.Diff) <= maxDiff && contentsSize(src.Files) <= maxTotal {
+		return nil
+	}
+
+	_, blocks := splitDiffBlocks(src.Diff)
+	blockOf := make(map[string]string, len(blocks))
+	for _, b := range blocks {
+		blockOf[diffBlockPath(b)] = b
+	}
+	files := slices.Sorted(slices.Values(src.Files))
+
+	var passes []reviewPass
+	var cur []string
+	curDiff, curContents := 0, 0
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		p := reviewPass{Files: cur, Contents: make(map[string]string)}
+		var diff strings.Builder
+		for _, f := range cur {
+			diff.WriteString(blockOf[f])
+			if c, ok := src.Contents[f]; ok {
+				p.Contents[f] = c
+			}
+		}
+		p.Diff = diff.String()
+		passes = append(passes, p)
+		cur, curDiff, curContents = nil, 0, 0
+	}
+	for _, f := range files {
+		d, c := len(blockOf[f]), len(src.Contents[f])
+		if d > maxDiff || c > maxTotal {
+			flush()
+			p := reviewPass{Files: []string{f}, Contents: make(map[string]string)}
+			p.Diff, p.Truncated = capDiff(blockOf[f], maxDiff)
+			if len(p.Truncated) > 0 {
+				Stderrf(ansiYellow, "Diff of %s is %d bytes, over max_diff_size (%d) on its own — trimmed it, so it is reviewed partially\n", f, d, maxDiff)
+			}
+			if c > maxTotal {
+				Stderrf(ansiYellow, "Contents of %s are %d bytes, over max_total_size (%d) on their own — reviewing it from the diff only\n", f, c, maxTotal)
+				p.DiffOnly = []string{f}
+			} else if content, ok := src.Contents[f]; ok {
+				p.Contents[f] = content
+			}
+			passes = append(passes, p)
+			continue
+		}
+		if len(cur) > 0 && (curDiff+d > maxDiff || curContents+c > maxTotal) {
+			flush()
+		}
+		cur = append(cur, f)
+		curDiff += d
+		curContents += c
+	}
+	flush()
+
+	for i := range passes {
+		p := &passes[i]
+		p.Prompt = withPassNote(src.Build(p.Files, p.Diff, p.Contents), i+1, len(passes), otherFiles(files, p.Files))
+	}
+	return passes
+}
+
+// otherFiles returns the files of all that are not in mine, in order.
+func otherFiles(all, mine []string) []string {
+	in := make(map[string]bool, len(mine))
+	for _, f := range mine {
+		in[f] = true
+	}
+	var out []string
+	for _, f := range all {
+		if !in[f] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// passResult is what running the passes of a review produced.
+type passResult struct {
+	Findings []Finding
+	// Unread are the files of the passes that failed, were skipped for the
+	// budget, or whose truncated answer could not be read.
+	Unread []string
+}
+
+// runPasses runs each pass's prompt through reviewCall and merges the
+// findings: in pass order, a finding that restates one an earlier pass raised
+// dropped, and fix_refs renumbered from startIndex+1 so they stay unique. The
+// budget is checked before every pass. A pass that fails does not stop the
+// others: its files are returned as unread. Only when every pass failed with
+// an error is the first error returned, as a single review call's would be.
+func runPasses(passes []reviewPass, provider ModelProvider, pr *PRData, incremental bool, cfg *ReviewConfig, tracker *UsageTracker, prNumber, startIndex int) (passResult, error) {
+	var res passResult
+	var firstErr error
+	failed := 0
+	for i, p := range passes {
+		Stderrf(ansiBold, "Review pass %d of %d: %d file(s), %d-byte prompt\n", i+1, len(passes), len(p.Files), len(p.Prompt))
+		if err := CheckBudget(tracker, cfg.MaxBudgetUSD); err != nil {
+			Stderrf(ansiYellow, "Skipping review pass %d of %d: %v\n", i+1, len(passes), err)
+			res.Unread = append(res.Unread, p.Files...)
+			continue
+		}
+		findings, lost, err := reviewCall(provider, p.Prompt, pr, incremental, cfg, tracker)
+		if err != nil {
+			Stderrf(ansiYellow, "Review pass %d of %d failed: %v\n", i+1, len(passes), err)
+			res.Unread = append(res.Unread, p.Files...)
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if lost {
+			res.Unread = append(res.Unread, p.Files...)
+		}
+		res.Findings = append(res.Findings, FilterKnownDuplicates(findings, res.Findings)...)
+	}
+	if failed == len(passes) && firstErr != nil {
+		return passResult{}, firstErr
+	}
+	prefix := fixRefPrefix(prNumber)
+	for i := range res.Findings {
+		res.Findings[i].FixRef = fmt.Sprintf("%s-%d", prefix, startIndex+1+i)
+	}
+	return res, nil
+}
+
+// PartialReviewError is returned by a local review that finished but did not
+// read the whole change, unless the caller accepts that (--allow-partial).
+// Like FailOnSeverityError it is a finished review, not a failed run: the
+// result was published and the state saved.
+type PartialReviewError struct {
+	Unread []UnreadFile // the files that make the review partial
+}
+
+func (e *PartialReviewError) Error() string {
+	return fmt.Sprintf("partial review: %d file(s) not read in full (--allow-partial accepts a partial review)", len(e.Unread))
+}
+
+// partialUnread returns the files that make a review partial, without the
+// ignored and binary ones.
+func partialUnread(c *ReviewCoverage) []UnreadFile {
+	var out []UnreadFile
+	for _, u := range c.Unread() {
+		if unreadIsPartial(u.Reason) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// partialNote is the one line that names the files a partial review did not
+// read whole.
+func partialNote(unread []UnreadFile) string {
+	parts := make([]string, len(unread))
+	for i, u := range unread {
+		parts[i] = fmt.Sprintf("%s (%s)", u.Path, u.Reason)
+	}
+	return fmt.Sprintf("Partial review — not read in full: %s\n", strings.Join(parts, ", "))
+}
+
+// checkPartial prints the partial note when coverage is partial and returns
+// a PartialReviewError unless allow is set.
+func checkPartial(c *ReviewCoverage, allow bool) error {
+	unread := partialUnread(c)
+	if len(unread) == 0 {
+		return nil
+	}
+	Stderrf(ansiYellow, "%s", partialNote(unread))
+	if allow {
+		return nil
+	}
+	return &PartialReviewError{Unread: unread}
+}
+
+// joinFinished combines the errors of a finished review (--fail-on, partial)
+// so both are visible. A single one is returned as is.
+func joinFinished(failOn, partial error) error {
+	switch {
+	case partial == nil:
+		return failOn
+	case failOn == nil:
+		return partial
+	default:
+		return errors.Join(failOn, partial)
+	}
+}
+
+// addUnique appends to list the files not already in it.
+func addUnique(list []string, files ...string) []string {
+	have := make(map[string]bool, len(list))
+	for _, f := range list {
+		have[f] = true
+	}
+	for _, f := range files {
+		if !have[f] {
+			list = append(list, f)
+			have[f] = true
+		}
+	}
+	return list
+}
