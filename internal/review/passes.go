@@ -13,7 +13,8 @@ import (
 // max_total_size, its files are packed into groups that each fit, the review
 // prompt runs once per group, and the findings are merged. Only a file that
 // cannot be read whole on its own (its diff alone over max_diff_size, its
-// contents over max_file_size) or whose pass did not complete is left partial.
+// contents over max_file_size), whose pass did not complete, or whose answer
+// was cut short at the output limit is left partial.
 
 // promptSource is what a review prompt is built from: the files it lists, the
 // diff it shows and their contents. Build renders the prompt for any subset,
@@ -168,16 +169,27 @@ func otherFiles(all, mine []string) []string {
 // passResult is what running the passes of a review produced.
 type passResult struct {
 	Findings []Finding
-	// Unread are the files of the passes that failed, were skipped for the
-	// budget, or whose truncated answer could not be read.
-	Unread []string
+	// Failed are the files of the passes that failed or were skipped for
+	// the budget.
+	Failed []string
+	// Truncated are the files of the passes whose answer hit the output
+	// limit and could not be parsed whole; their salvaged findings are kept.
+	Truncated []string
+}
+
+// truncatedNote is the line that says a review call's answer was cut short,
+// so its files count as not read in full.
+func truncatedNote(what string, files int) string {
+	return fmt.Sprintf("%s was cut short at the output limit — its %d file(s) count as not read in full\n", what, files)
 }
 
 // runPasses runs each pass's prompt through reviewCall and merges the
 // findings: in pass order, a finding that restates one an earlier pass raised
 // dropped, and fix_refs renumbered from startIndex+1 so they stay unique. The
 // budget is checked before every pass. A pass that fails does not stop the
-// others: its files are returned as unread. Only when every pass failed with
+// others: its files are returned as failed. A pass whose answer was cut short
+// keeps the findings salvaged from it, and its files are returned as
+// truncated. Only when every pass failed with
 // an error is the first error returned, as a single review call's would be.
 func runPasses(passes []reviewPass, provider ModelProvider, pr *PRData, incremental bool, cfg *ReviewConfig, tracker *UsageTracker, prNumber, startIndex int) (passResult, error) {
 	var res passResult
@@ -187,21 +199,22 @@ func runPasses(passes []reviewPass, provider ModelProvider, pr *PRData, incremen
 		Stderrf(ansiBold, "Review pass %d of %d: %d file(s), %d-byte prompt\n", i+1, len(passes), len(p.Files), len(p.Prompt))
 		if err := CheckBudget(tracker, cfg.MaxBudgetUSD); err != nil {
 			Stderrf(ansiYellow, "Skipping review pass %d of %d: %v\n", i+1, len(passes), err)
-			res.Unread = append(res.Unread, p.Files...)
+			res.Failed = append(res.Failed, p.Files...)
 			continue
 		}
-		findings, lost, err := reviewCall(provider, p.Prompt, pr, incremental, cfg, tracker)
+		findings, truncated, err := reviewCall(provider, p.Prompt, pr, incremental, cfg, tracker)
 		if err != nil {
 			Stderrf(ansiYellow, "Review pass %d of %d failed: %v\n", i+1, len(passes), err)
-			res.Unread = append(res.Unread, p.Files...)
+			res.Failed = append(res.Failed, p.Files...)
 			failed++
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		if lost {
-			res.Unread = append(res.Unread, p.Files...)
+		if truncated {
+			Stderrf(ansiYellow, "%s", truncatedNote(fmt.Sprintf("Review pass %d of %d's answer", i+1, len(passes)), len(p.Files)))
+			res.Truncated = append(res.Truncated, p.Files...)
 		}
 		res.Findings = append(res.Findings, FilterKnownDuplicates(findings, res.Findings)...)
 	}

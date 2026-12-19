@@ -624,7 +624,8 @@ func run(opts RunOptions, published *bool) (err error) {
 	}
 
 	// 7. Budget check & LLM call. A MultiPass review records the files of
-	// a call that did not complete as not read (Coverage.PassFailed).
+	// a call that did not complete as not read (Coverage.PassFailed), and
+	// those of a call whose answer was cut short (Coverage.AnswerTruncated).
 	var findings []Finding
 	if !opts.ReplyOnly && prompt != "" && len(passes) == 0 {
 		if err := CheckBudget(tracker, cfg.MaxBudgetUSD); err != nil {
@@ -642,15 +643,17 @@ func run(opts RunOptions, published *bool) (err error) {
 				return err
 			}
 			findings = res.Findings
-			rctx.Coverage.PassFailed = addUnique(rctx.Coverage.PassFailed, res.Unread...)
+			rctx.Coverage.PassFailed = addUnique(rctx.Coverage.PassFailed, res.Failed...)
+			rctx.Coverage.AnswerTruncated = addUnique(rctx.Coverage.AnswerTruncated, res.Truncated...)
 		} else {
-			var lost bool
-			findings, lost, err = reviewCall(reviewProvider, prompt, pr, isIncremental, cfg, tracker)
+			var truncated bool
+			findings, truncated, err = reviewCall(reviewProvider, prompt, pr, isIncremental, cfg, tracker)
 			if err != nil {
 				return err
 			}
-			if lost && opts.MultiPass {
-				rctx.Coverage.PassFailed = addUnique(rctx.Coverage.PassFailed, src.Files...)
+			if truncated && opts.MultiPass {
+				Stderrf(ansiYellow, "%s", truncatedNote("Review answer", len(src.Files)))
+				rctx.Coverage.AnswerTruncated = addUnique(rctx.Coverage.AnswerTruncated, src.Files...)
 			}
 		}
 		// Before the filters below, which treat non-blocking findings and
@@ -781,10 +784,10 @@ func run(opts RunOptions, published *bool) (err error) {
 
 // reviewCall sends one review prompt and returns its validated findings: the
 // call, one retry when the answer has no ```json fence, and salvage of a
-// truncated answer. lost is true when a truncated answer could not be parsed
-// at all: the call ends with no findings, though the model may have raised
-// some.
-func reviewCall(reviewProvider ModelProvider, prompt string, pr *PRData, isIncremental bool, cfg *ReviewConfig, tracker *UsageTracker) (findings []Finding, lost bool, err error) {
+// truncated answer. truncated is true when the answer hit the output limit
+// and could not be parsed whole: the findings are the ones salvaged (maybe
+// none), and the model may have raised more. A PR review ignores it.
+func reviewCall(reviewProvider ModelProvider, prompt string, pr *PRData, isIncremental bool, cfg *ReviewConfig, tracker *UsageTracker) (findings []Finding, truncated bool, err error) {
 	callReview := func(p string) (*providerResult, error) {
 		out, err := reviewProvider.Run(context.Background(), p, RunOpts{
 			MaxBudgetUSD: cfg.MaxBudgetUSD,
@@ -835,10 +838,10 @@ func reviewCall(reviewProvider ModelProvider, prompt string, pr *PRData, isIncre
 				}
 			}
 			Stderrf(ansiYellow, "Salvaged %d finding(s) from truncated response\n", len(findings))
-		} else {
-			Stderrf(ansiYellow, "Could not parse truncated response — proceeding with no findings\n")
-			return nil, true, nil
+			return findings, true, nil
 		}
+		Stderrf(ansiYellow, "Could not parse truncated response — proceeding with no findings\n")
+		return nil, true, nil
 	}
 	return findings, false, nil
 }

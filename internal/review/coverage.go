@@ -22,10 +22,14 @@ type ReviewCoverage struct {
 	// Excluded files were not reviewed at all: they match an ignore pattern
 	// or are binary.
 	Excluded []string `json:"excluded,omitempty"`
-	// PassFailed files were in a review pass that failed, was skipped for
-	// max_budget_usd, or whose truncated answer could not be read. Only a
-	// local review that may split a change into passes sets it.
+	// PassFailed files were in a review pass that failed or was skipped for
+	// max_budget_usd. Only a local review that may split a change into
+	// passes sets it.
 	PassFailed []string `json:"pass_failed,omitempty"`
+	// AnswerTruncated files were in a review call whose answer hit the
+	// output limit and could not be parsed whole: the findings salvaged
+	// from it are kept, the rest are lost. Only a local review sets it.
+	AnswerTruncated []string `json:"answer_truncated,omitempty"`
 
 	binary   []string // the Excluded files that are binary, not ignored
 	symlinks []string // the DiffOnly files that are symlinks: their diff is all there is
@@ -34,7 +38,7 @@ type ReviewCoverage struct {
 
 // IsEmpty reports whether every changed file was reviewed in full.
 func (c *ReviewCoverage) IsEmpty() bool {
-	return c == nil || len(c.DiffOnly)+len(c.TruncatedDiff)+len(c.Excluded)+len(c.PassFailed) == 0
+	return c == nil || len(c.DiffOnly)+len(c.TruncatedDiff)+len(c.Excluded)+len(c.PassFailed)+len(c.AnswerTruncated) == 0
 }
 
 // Reasons a changed file was not read whole, as Unread reports them.
@@ -42,6 +46,7 @@ const (
 	UnreadDiffTruncated    = "diff_truncated"     // its diff alone is over max_diff_size
 	UnreadContentsTooLarge = "contents_too_large" // its contents are over max_file_size / max_total_size
 	UnreadPassFailed       = "pass_failed"        // its review pass failed or was skipped
+	UnreadAnswerTruncated  = "answer_truncated"   // its review call's answer was cut short at the output limit
 	UnreadUnreadableLink   = "unreadable_link"    // under a symlinked directory leaving the repo: contents refused, diff reviewed
 	UnreadBinary           = "binary"             // binary: listed, never reviewed, not a failure
 	UnreadIgnored          = "ignored"            // matches an ignore pattern: policy, not a failure
@@ -54,8 +59,8 @@ type UnreadFile struct {
 }
 
 // Partial reports whether the reviewer did not read the whole change: a
-// file's diff was trimmed, its contents were left out for size, or its
-// review pass did not complete — what a larger limit or a re-run would read.
+// file's diff was trimmed, its contents were left out for size, its review
+// pass did not complete, or its review call's answer was cut short — what a larger limit or a re-run would read.
 // What policy keeps out does not count, since no re-run would read it:
 // ignored and binary files, and a file under a symlinked directory that
 // leaves the repository (unreadable_link: its contents are refused for
@@ -72,7 +77,8 @@ func (c *ReviewCoverage) Partial() bool {
 
 // Unread lists the changed files the review did not read whole, one entry
 // per file, sorted by path. A file with several reasons gets the one that
-// left the most out: pass_failed, then diff_truncated, then
+// left the most out: pass_failed, then answer_truncated, then diff_truncated,
+// then
 // unreadable_link or contents_too_large.
 func (c *ReviewCoverage) Unread() []UnreadFile {
 	if c == nil {
@@ -87,6 +93,7 @@ func (c *ReviewCoverage) Unread() []UnreadFile {
 		}
 	}
 	set(c.PassFailed, UnreadPassFailed)
+	set(c.AnswerTruncated, UnreadAnswerTruncated)
 	set(c.TruncatedDiff, UnreadDiffTruncated)
 	set(c.links, UnreadUnreadableLink)
 	linked := make(map[string]bool, len(c.symlinks))

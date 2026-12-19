@@ -462,8 +462,106 @@ func TestMultiPassUnreadableTruncatedAnswerIsPartial(t *testing.T) {
 	if !errors.As(err, &partial) {
 		t.Fatalf("Run = %v, want a PartialReviewError", err)
 	}
-	if want := []UnreadFile{{Path: "a.go", Reason: UnreadPassFailed}}; !reflect.DeepEqual(partial.Unread, want) {
+	if want := []UnreadFile{{Path: "a.go", Reason: UnreadAnswerTruncated}}; !reflect.DeepEqual(partial.Unread, want) {
 		t.Errorf("unread = %+v, want %+v", partial.Unread, want)
+	}
+}
+
+// cutAfterFirst answers with a finding on the prompt's first file, then an
+// answer cut off at the output limit mid-way through the next finding.
+func cutAfterFirst(prompt string) (*providerResult, error) {
+	first := filesInPrompt(prompt)[0]
+	text := strings.TrimSuffix(findingOn(first), "]\n```") + `,{"id":"cut-off","file":"`
+	return &providerResult{Text: text, Truncated: true}, nil
+}
+
+// A pass whose answer was cut short at the output limit keeps the findings
+// salvaged from it, but its files count as not read whole: the review is
+// partial (answer_truncated).
+func TestMultiPassSalvagedTruncatedPassIsPartial(t *testing.T) {
+	r := newPassRun(t, smallFiles(), func(prompt string) (*providerResult, error) {
+		if strings.Contains(prompt, "## Review Pass 2 of") {
+			return cutAfterFirst(prompt)
+		}
+		return answerEveryFile(prompt)
+	})
+	r.cfg.MaxDiffSize = 250
+	err := r.run()
+	var partial *PartialReviewError
+	if !errors.As(err, &partial) {
+		t.Fatalf("Run = %v, want a PartialReviewError", err)
+	}
+	pass2 := filesInPrompt(r.model.prompts[1])
+	if len(pass2) < 2 {
+		t.Fatalf("pass 2 files = %v, want several so some findings are lost", pass2)
+	}
+	var want []UnreadFile
+	for _, f := range pass2 {
+		want = append(want, UnreadFile{Path: f, Reason: UnreadAnswerTruncated})
+	}
+	if !reflect.DeepEqual(partial.Unread, want) {
+		t.Errorf("unread = %+v, want pass 2's files %+v", partial.Unread, want)
+	}
+	var salvaged bool
+	for _, f := range r.p.published.Findings {
+		if f.File == pass2[0] {
+			salvaged = true
+		}
+	}
+	if n := len(r.p.published.Findings); n != 6-len(pass2)+1 || !salvaged {
+		t.Errorf("findings = %d (salvaged from pass 2: %v), want %d with the salvaged one", n, salvaged, 6-len(pass2)+1)
+	}
+}
+
+// A single-call local review whose answer was cut short keeps the salvaged
+// findings and is partial too.
+func TestMultiPassSalvagedTruncatedSingleCallIsPartial(t *testing.T) {
+	r := newPassRun(t, map[string]string{"a.go": "one\n", "b.go": "two\n"}, cutAfterFirst)
+	err := r.run()
+	var partial *PartialReviewError
+	if !errors.As(err, &partial) {
+		t.Fatalf("Run = %v, want a PartialReviewError", err)
+	}
+	if len(r.model.prompts) != 1 {
+		t.Fatalf("review calls = %d, want 1", len(r.model.prompts))
+	}
+	want := []UnreadFile{{Path: "a.go", Reason: UnreadAnswerTruncated}, {Path: "b.go", Reason: UnreadAnswerTruncated}}
+	if !reflect.DeepEqual(partial.Unread, want) {
+		t.Errorf("unread = %+v, want %+v", partial.Unread, want)
+	}
+	if got := r.p.published.Findings; len(got) != 1 || got[0].File != "a.go" {
+		t.Errorf("findings = %+v, want the one salvaged on a.go", got)
+	}
+}
+
+// A PR review ignores a cut-short answer as before: the salvaged findings
+// are published, nothing is recorded as unread, no error.
+func TestWithoutMultiPassTruncatedAnswerUnchanged(t *testing.T) {
+	for name, answer := range map[string]func(string) (*providerResult, error){
+		"salvaged": cutAfterFirst,
+		"lost": func(string) (*providerResult, error) {
+			return &providerResult{Text: "```json\n[{\"id\": \"cut", Truncated: true}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPassRun(t, map[string]string{"a.go": "one\n", "b.go": "two\n"}, answer)
+			r.opts.MultiPass = false
+			r.opts.Repo, r.opts.PRNumber, r.opts.Post = "owner/repo", 7, true
+			r.opts.PR.Number = 7
+			if err := r.run(); err != nil {
+				t.Fatalf("Run = %v, want nil", err)
+			}
+			if c := r.p.published.Coverage; c != nil {
+				t.Errorf("coverage = %+v, want none", c)
+			}
+			want := 0
+			if name == "salvaged" {
+				want = 1
+			}
+			if n := len(r.p.published.Findings); n != want {
+				t.Errorf("findings = %d, want %d", n, want)
+			}
+		})
 	}
 }
 

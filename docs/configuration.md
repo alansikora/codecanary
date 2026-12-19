@@ -552,7 +552,8 @@ Why a changed file may not be read whole, and whether that makes the review part
 |---|---|---|
 | `diff_truncated` | one file's diff alone is over `max_diff_size`: it is reviewed alone, with its diff trimmed | yes |
 | `contents_too_large` | a file's contents are over `max_file_size` (or alone over `max_total_size`): reviewed from its diff only | yes |
-| `pass_failed` | its pass failed, was skipped because `max_budget_usd` was spent, or its truncated answer could not be read | yes |
+| `pass_failed` | its pass failed, or was skipped because `max_budget_usd` was spent | yes |
+| `answer_truncated` | the model's answer for its pass (or the one review call) hit the output limit and could not be parsed whole: the findings salvaged from it are kept, the rest are lost | yes |
 | `unreadable_link` | its path goes through a symlinked directory that leaves the repository or enters `.git`: its contents are never read, its diff is reviewed | no |
 | `ignored` | matches an `ignore` pattern: not reviewed | no |
 | `binary` | a binary file: not reviewed | no |
