@@ -597,3 +597,24 @@ The record is a file on this machine: it shows a review ran here against that tr
 
 A local review now exits 1, after printing its result and saving its state, when the working tree changed while it ran: its findings are about a tree that is no longer checked out.
 
+## Refusing a finding locally
+
+On a pull request you refuse a finding by replying on its thread. A local review has no threads, so:
+
+```sh
+codecanary refuse local-3 --reason "The ledger stores debits as negative sums, so Add subtracts on purpose."
+codecanary refuse wrong-operator --reason-file reason.md     # the id works when one open finding has it
+echo "..." | codecanary refuse local-3 --reason-file -
+codecanary review --base main -o json                       # the next round judges the reason
+```
+
+`<finding>` is the `fix_ref` shown in the review output (`local-N`), or the finding's `id` when exactly one open finding has it; otherwise the command fails and lists the open findings. Exactly one of `--reason` / `--reason-file` is required, and the reason must not be empty. `--state-dir` and `--branch` (default: the current branch) pick the state. A new refusal replaces the previous one. `refuse` writes the local state only: no model, no network, no `gh`.
+
+The next local review judges the reason as triage judges a reply on a pull request (the same prompt):
+
+- **accepted** (acknowledged or rebutted) — the finding is closed: not open, not blocking, listed under `refusals_accepted` with the reviewer's one-sentence rationale, kept in the state, and listed in any approval record as waived.
+- **held** (rejected, or a bare "won't fix" with no reason to judge; a reason is at most 4000 bytes) — the finding stays open and blocking; `refusals.<fix_ref>` carries `verdict: "held"` and the reviewer's reason. Fix the code, or refuse again with a better reason; the same refusal is not judged twice.
+- **fixed anyway** — a code change resolves it as usual.
+
+A round with nothing new but a refusal judges the refusal and finishes normally (no review call). Locally `resolve_accepted_replies` is always on: only refusals are replies there.
+

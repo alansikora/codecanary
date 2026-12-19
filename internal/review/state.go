@@ -25,6 +25,13 @@ type LocalState struct {
 	// LastRef is the highest fix_ref number handed out on this branch, so a
 	// new finding never reuses the fix_ref of one still open.
 	LastRef int `json:"last_ref,omitempty"`
+	// Refusals holds, by fix_ref, the refusal of each open finding the
+	// author refused (codecanary refuse): pending until a review judges it,
+	// then held. Absent in older state files.
+	Refusals map[string]Refusal `json:"refusals,omitempty"`
+	// Waived lists the findings closed because a review accepted their
+	// refusal, kept as the record of what was waived.
+	Waived []Waiver `json:"waived,omitempty"`
 }
 
 // StateDirEnvVar names the environment variable that overrides where the
@@ -101,6 +108,13 @@ func (s StateStore) Load(branch string) (*LocalState, error) {
 // afterwards. With an overridden directory the legacy file is left alone: the
 // caller owns that directory.
 func (s StateStore) Save(branch string, state *LocalState) error {
+	state.ReviewedAt = time.Now().UTC().Format(time.RFC3339)
+	return s.put(branch, state)
+}
+
+// put writes state as it is (Save stamps the review time first): the
+// preferred file, then the legacy one is removed (see Save).
+func (s StateStore) put(branch string, state *LocalState) error {
 	preferred, legacy := s.filePaths(branch)
 
 	dirMode := os.FileMode(0o755)
@@ -111,13 +125,6 @@ func (s StateStore) Save(branch string, state *LocalState) error {
 		return fmt.Errorf("creating state directory: %w", err)
 	}
 
-	state.ReviewedAt = time.Now().UTC().Format(time.RFC3339)
-	return s.write(preferred, legacy, state)
-}
-
-// write stores state at preferred as is, then removes the legacy file (see
-// Save).
-func (s StateStore) write(preferred, legacy string, state *LocalState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling local state: %w", err)

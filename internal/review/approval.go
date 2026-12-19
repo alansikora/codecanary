@@ -34,6 +34,20 @@ type ApprovalRecord struct {
 	// IntentHash is PRIntent.Hash of the intent the review was given; ""
 	// when it had none.
 	IntentHash string `json:"intent_hash,omitempty"`
+	// RefusalsAccepted lists the findings on the branch a review waived
+	// because it accepted the author's refusal: what the approval waives.
+	RefusalsAccepted []WaivedFinding `json:"refusals_accepted,omitempty"`
+}
+
+// WaivedFinding is a waived finding as an approval record lists it.
+type WaivedFinding struct {
+	FixRef    string `json:"fix_ref"`
+	ID        string `json:"id"`
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Title     string `json:"title"`
+	Reason    string `json:"reason"`    // the author's refusal
+	Rationale string `json:"rationale"` // the reviewer's reason for accepting it
 }
 
 // approvalsDir is the directory under the state directory that holds the
@@ -165,7 +179,7 @@ func resolveObject(rev, kind string) (string, error) {
 }
 
 // newApprovalRecord builds the record of an approving review of pr.
-func newApprovalRecord(result *ReviewResult, pr *PRData, intent *PRIntent, version string) *ApprovalRecord {
+func newApprovalRecord(result *ReviewResult, pr *PRData, intent *PRIntent, version string, waived []Waiver) *ApprovalRecord {
 	rec := &ApprovalRecord{
 		Tree:       pr.TreeSHA,
 		MergeBase:  pr.MergeBaseSHA,
@@ -178,6 +192,13 @@ func newApprovalRecord(result *ReviewResult, pr *PRData, intent *PRIntent, versi
 	}
 	if result.Cost != nil {
 		rec.Tier, rec.ReviewModel = result.Cost.Tier, result.Cost.ReviewModel
+	}
+	for _, w := range waived {
+		f := w.Finding
+		rec.RefusalsAccepted = append(rec.RefusalsAccepted, WaivedFinding{
+			FixRef: f.FixRef, ID: f.ID, File: f.File, Line: f.Line, Title: f.Title,
+			Reason: w.Refusal.Reason, Rationale: w.Refusal.Rationale,
+		})
 	}
 	return rec
 }
