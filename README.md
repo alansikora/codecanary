@@ -38,6 +38,8 @@ To self-update later:
 codecanary upgrade
 ```
 
+`upgrade` asks the GitHub API for the release. Anonymous requests are limited to 60 an hour per IP; when `CODECANARY_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` is set (in that order, as the installer reads them), it is sent to `api.github.com`, and only there, to use the token's limit instead. If the anonymous limit is spent, run `GH_TOKEN=$(gh auth token) codecanary upgrade`.
+
 ### Canary builds
 
 ```sh

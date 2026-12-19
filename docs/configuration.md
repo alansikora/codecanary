@@ -713,3 +713,13 @@ The next local review judges the reason as triage judges a reply on a pull reque
 
 A round with nothing new but a refusal judges the refusal and finishes normally (no review call). Locally `resolve_accepted_replies` is always on: only refusals are replies there.
 
+
+## Upgrades and the update check
+
+`codecanary upgrade` reads the release from the GitHub API, which allows 60 anonymous requests an hour per IP. When `CODECANARY_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` is set (the first one set, in that order, as `install.sh` reads them), it is sent as a bearer token to `api.github.com` only: never to another host, and not on a redirect away from it. The release archive and `checksums.txt` are downloaded without it. When the limit is spent, `upgrade` says so:
+
+```
+upgrade failed: fetching release: GitHub API rate limit exhausted for anonymous requests from this IP (60 an hour); it resets at 20:14. Setting GH_TOKEN avoids it, for example: GH_TOKEN=$(gh auth token) codecanary upgrade
+```
+
+Outside CI, other commands (except `upgrade`, `approved` and `refuse`) check for a newer release in the background and print a notice on stderr; `codecanary mode` reports it as `update_available`. The answer is cached for 24 hours in `~/.codecanary/version-check.json`. When the cache is older, a command starts one request in the background, with the same token when one is set; the attempt is recorded first, so another starts only an hour later even when the command exits before the answer arrives or the API refuses it.
