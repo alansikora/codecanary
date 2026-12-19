@@ -76,7 +76,7 @@ func TestFindingFromThreadLosesLocalStateFields(t *testing.T) {
 		},
 	}
 
-	err := SaveLocalState(branch, &LocalState{
+	err := (StateStore{}).Save(branch, &LocalState{
 		SHA:      "abc123",
 		Branch:   branch,
 		Findings: original,
@@ -125,7 +125,7 @@ func TestLocalStillOpenFindingsPreserved(t *testing.T) {
 		},
 	}
 
-	err := SaveLocalState(branch, &LocalState{
+	err := (StateStore{}).Save(branch, &LocalState{
 		SHA:      "aaa111",
 		Branch:   branch,
 		Findings: original,
@@ -178,7 +178,7 @@ func TestLocalStillOpenFindingsPreserved(t *testing.T) {
 	}
 
 	// Verify that saving these back preserves all fields.
-	err = SaveLocalState(branch, &LocalState{
+	err = (StateStore{}).Save(branch, &LocalState{
 		SHA:      "bbb222",
 		Branch:   branch,
 		Findings: combineFindings(stillOpen, nil),
@@ -187,7 +187,7 @@ func TestLocalStillOpenFindingsPreserved(t *testing.T) {
 		t.Fatalf("SaveLocalState (round 2): %v", err)
 	}
 
-	reloaded, err := LoadLocalState(branch)
+	reloaded, err := (StateStore{}).Load(branch)
 	if err != nil {
 		t.Fatalf("LoadLocalState: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestStateFileRepoScoped(t *testing.T) {
 	}
 
 	branch := "test-repo-scoped"
-	if err := SaveLocalState(branch, &LocalState{SHA: "abc", Branch: branch}); err != nil {
+	if err := (StateStore{}).Save(branch, &LocalState{SHA: "abc", Branch: branch}); err != nil {
 		t.Fatalf("SaveLocalState: %v", err)
 	}
 
@@ -246,7 +246,7 @@ func TestStateFileRepoScoped(t *testing.T) {
 		t.Errorf("legacy path %s should not exist on a fresh save (err=%v)", legacy, err)
 	}
 
-	got, err := LoadLocalState(branch)
+	got, err := (StateStore{}).Load(branch)
 	if err != nil || got == nil || got.SHA != "abc" {
 		t.Fatalf("LoadLocalState roundtrip failed: got=%+v err=%v", got, err)
 	}
@@ -263,7 +263,7 @@ func TestStateFileFallback(t *testing.T) {
 	t.Chdir(nonGit)
 
 	branch := "test-fallback"
-	if err := SaveLocalState(branch, &LocalState{SHA: "xyz", Branch: branch}); err != nil {
+	if err := (StateStore{}).Save(branch, &LocalState{SHA: "xyz", Branch: branch}); err != nil {
 		t.Fatalf("SaveLocalState: %v", err)
 	}
 
@@ -272,7 +272,7 @@ func TestStateFileFallback(t *testing.T) {
 		t.Fatalf("expected fallback state file at %s: %v", want, err)
 	}
 
-	got, err := LoadLocalState(branch)
+	got, err := (StateStore{}).Load(branch)
 	if err != nil || got == nil || got.SHA != "xyz" {
 		t.Fatalf("LoadLocalState roundtrip failed: got=%+v err=%v", got, err)
 	}
@@ -302,13 +302,13 @@ func TestStateFileMigration(t *testing.T) {
 	}
 
 	// Load should find the legacy file since the preferred path doesn't exist yet.
-	got, err := LoadLocalState(branch)
+	got, err := (StateStore{}).Load(branch)
 	if err != nil || got == nil || got.SHA != "legacy-sha" {
 		t.Fatalf("LoadLocalState did not read legacy: got=%+v err=%v", got, err)
 	}
 
 	// Save migrates: preferred gets written, legacy gets removed.
-	if err := SaveLocalState(branch, &LocalState{SHA: "new-sha", Branch: branch}); err != nil {
+	if err := (StateStore{}).Save(branch, &LocalState{SHA: "new-sha", Branch: branch}); err != nil {
 		t.Fatalf("SaveLocalState: %v", err)
 	}
 	if _, err := os.Stat(preferred); err != nil {
@@ -319,8 +319,124 @@ func TestStateFileMigration(t *testing.T) {
 	}
 
 	// Next load picks up the new file.
-	got, err = LoadLocalState(branch)
+	got, err = (StateStore{}).Load(branch)
 	if err != nil || got == nil || got.SHA != "new-sha" {
 		t.Fatalf("LoadLocalState after migration: got=%+v err=%v", got, err)
+	}
+}
+
+func TestNewStateStorePrecedence(t *testing.T) {
+	envDir := t.TempDir()
+	flagDir := t.TempDir()
+
+	t.Setenv(StateDirEnvVar, "")
+	s, err := NewStateStore("")
+	if err != nil || s.Overridden() {
+		t.Fatalf("no flag, no env: overridden=%v err=%v, want default layout", s.Overridden(), err)
+	}
+
+	t.Setenv(StateDirEnvVar, envDir)
+	s, _ = NewStateStore("")
+	if s.Dir() != envDir {
+		t.Errorf("env only: Dir() = %q, want %q", s.Dir(), envDir)
+	}
+	s, _ = NewStateStore(flagDir)
+	if s.Dir() != flagDir {
+		t.Errorf("flag and env: Dir() = %q, want the flag %q", s.Dir(), flagDir)
+	}
+}
+
+func TestNewStateStoreRelativePathResolvedAtCreation(t *testing.T) {
+	t.Setenv(StateDirEnvVar, "")
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	s, err := NewStateStore("st")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ := filepath.EvalSymlinks(cwd)
+	want := filepath.Join(resolved, "st")
+	got, _ := filepath.EvalSymlinks(filepath.Dir(s.Dir()))
+	if filepath.Join(got, "st") != want || !filepath.IsAbs(s.Dir()) {
+		t.Errorf("Dir() = %q, want absolute path ending in %q", s.Dir(), want)
+	}
+	// A later chdir must not move the state.
+	t.Chdir(t.TempDir())
+	if err := s.Save("b", &LocalState{SHA: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cwd, "st", "b.json")); err != nil {
+		t.Errorf("state not written under the original cwd: %v", err)
+	}
+}
+
+func TestStateStoreOverrideLayout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(t.TempDir(), "nested", "st")
+	s, err := NewStateStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A legacy file for the same branch must be neither read nor deleted.
+	branch := "feature/x"
+	legacy := filepath.Join(home, ".codecanary", "state", "feature-x.json")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte(`{"sha":"legacy"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Load(branch); err != nil || got != nil {
+		t.Fatalf("Load with override read something: got=%+v err=%v", got, err)
+	}
+
+	if err := s.Save(branch, &LocalState{SHA: "new", Branch: branch}); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "feature-x.json")
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("expected %s: %v", file, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("state file mode = %v, want 0600", info.Mode().Perm())
+	}
+	if dinfo, _ := os.Stat(dir); dinfo.Mode().Perm() != 0o700 {
+		t.Errorf("state dir mode = %v, want 0700", dinfo.Mode().Perm())
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Errorf("legacy file was removed: %v", err)
+	}
+	if got, err := s.Load(branch); err != nil || got == nil || got.SHA != "new" {
+		t.Errorf("roundtrip: got=%+v err=%v", got, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(home, ".codecanary")); len(entries) != 1 || entries[0].Name() != "state" {
+		t.Errorf("override wrote under HOME/.codecanary: %v", entries)
+	}
+}
+
+func TestLocalPlatformUsesStateStore(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s, _ := NewStateStore(t.TempDir())
+	w := &LocalPlatform{Branch: "b", State: s}
+	if err := w.SaveState(&ReviewResult{SHA: "abc"}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	_, sha, _ := (&LocalPlatform{Branch: "b", State: s}).LoadPreviousFindings()
+	if sha != "abc" {
+		t.Errorf("previous SHA = %q, want abc", sha)
+	}
+}
+
+func TestStateStoreDefaultDirHoldsBranchFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := StateStore{}
+	if err := s.Save("b", &LocalState{SHA: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir(), "b.json")); err != nil {
+		t.Errorf("Dir() does not hold b.json: %v", err)
 	}
 }

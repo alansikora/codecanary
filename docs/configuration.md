@@ -10,6 +10,8 @@ The `--config` flag always takes precedence when provided. Otherwise, config res
 
 **Local CLI**: uses `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`). Falls back to the legacy global `~/.codecanary/config.yml` with a deprecation warning. The repo-level `.codecanary/config.yml` is not used locally — it's for CI only.
 
+**Local review state**: `codecanary review` (without `--post`) remembers its findings between runs in `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json`. To keep it elsewhere (a throwaway clone, a temporary `HOME`), pass `--state-dir <dir>` or set `CODECANARY_STATE_DIR`; the flag wins over the variable. The file is then `<dir>/<branch>.json` (slashes in the branch become dashes), the directory is created `0700`, files are `0600`, and a relative path resolves against the working directory at startup. `codecanary signoff` accepts the same flag and variable. `--state-dir` is ignored with a warning under `--post`. The variable is passed through to the reviewer subprocess like any `CODECANARY_*` variable; it holds only a path.
+
 ## Full config reference
 
 ```yaml
