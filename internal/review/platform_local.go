@@ -100,7 +100,8 @@ func (l *LocalPlatform) ExcludedAuthor(_ []ReviewThread) string {
 }
 
 // HandleResolutions records the verdict on pending refusals: a refusal
-// triage accepted (dismissed, acknowledged, rebutted) waives its finding.
+// triage accepted as acknowledged or rebutted waives its finding; one it
+// read as a bare dismissal is held.
 // Findings resolved by a code change are removed from state by the caller.
 func (l *LocalPlatform) HandleResolutions(_ []ReviewThread, fixed []fixedThread) {
 	for _, f := range fixed {
@@ -109,6 +110,14 @@ func (l *LocalPlatform) HandleResolutions(_ []ReviewThread, fixed []fixedThread)
 			continue
 		}
 		finding := l.savedFindings[f.Index]
+		if f.Reason == "dismissed" {
+			// A bare "won't fix" gives the reviewer nothing to judge.
+			// On a pull request a human owns that call; before a push
+			// nobody else reads the change, so the finding stays open.
+			r.Verdict, r.Rationale = RefusalHeld, "the refusal dismisses the finding without a reason that shows it does not apply"
+			l.refusals[finding.FixRef] = r
+			continue
+		}
 		r.Verdict, r.Kind, r.Rationale = RefusalAccepted, f.Reason, f.Rationale
 		delete(l.refusals, finding.FixRef)
 		finding.Status = ""

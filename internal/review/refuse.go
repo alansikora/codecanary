@@ -12,7 +12,8 @@ import (
 // as the author's reply on the finding's thread (LocalPlatform
 // .LoadPreviousFindings), and the reply is judged exactly as on a pull
 // request. A reason the reviewer accepts closes the finding as waived; one it
-// rejects is held, with the reviewer's reason, and the finding stays open.
+// rejects, or reads as a bare dismissal, is held, with the reviewer's reason,
+// and the finding stays open.
 
 // Refusal verdicts. A refusal no review has judged yet has none.
 const (
@@ -29,7 +30,7 @@ type Refusal struct {
 	// RefusalAccepted.
 	Verdict string `json:"verdict,omitempty"`
 	// Kind is the evaluator's resolution reason for an accepted refusal:
-	// dismissed, acknowledged or rebutted.
+	// acknowledged or rebutted.
 	Kind string `json:"kind,omitempty"`
 	// Rationale is the reviewer's one-sentence reason for its verdict.
 	Rationale string `json:"rationale,omitempty"`
@@ -40,6 +41,10 @@ type Waiver struct {
 	Finding Finding `json:"finding"`
 	Refusal Refusal `json:"refusal"`
 }
+
+// maxRefusalReason bounds a refusal's reason: it goes into the next review's
+// prompt whole.
+const maxRefusalReason = 4000
 
 // refusalAuthor is who a refusal reply is from on the finding's thread.
 // Triage counts a reply as the author's when its author is not the bot, and
@@ -70,6 +75,9 @@ func RefuseFinding(store StateStore, branch, ref, reason string) (*Finding, erro
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return nil, fmt.Errorf("the reason is empty: say why the finding does not apply")
+	}
+	if len(reason) > maxRefusalReason {
+		return nil, fmt.Errorf("the reason is %d bytes, over the %d-byte limit: it is shown to the reviewer in full", len(reason), maxRefusalReason)
 	}
 	state, err := store.Load(branch)
 	if err != nil {

@@ -220,6 +220,41 @@ func TestLocalHeldRefusalKeepsTheFindingOpen(t *testing.T) {
 	}
 }
 
+// A refusal the evaluator reads as a bare dismissal waives nothing: before a
+// push no one else owns that call, so the finding stays open and blocking.
+func TestLocalDismissalIsHeldNotWaived(t *testing.T) {
+	r := refusedRound(t, "Won't fix.")
+	r.model.triage = func(string) (*providerResult, error) {
+		return answer("```json\n{\"resolved\": true, \"reason\": \"dismissed\", \"rationale\": \"The author dismissed it.\"}\n```")
+	}
+	run := r.review(nil)
+	if run.err != nil {
+		t.Fatalf("Run: %v", run.err)
+	}
+	res := run.result
+	if len(res.StillOpen) != 1 || len(res.RefusalsAccepted) != 0 {
+		t.Fatalf("still_open = %+v, refusals_accepted = %+v, want the finding open and nothing waived", res.StillOpen, res.RefusalsAccepted)
+	}
+	if got := res.Refusals["local-1"]; got.Verdict != RefusalHeld || got.Rationale == "" {
+		t.Errorf("refusal = %+v, want held with a reason", got)
+	}
+	if res.Approved == nil || *res.Approved || r.hasApproval(run.pr.TreeSHA) {
+		t.Errorf("approved = %v on a dismissed bug", res.Approved)
+	}
+	r.model.triages = nil
+	if again := r.review(nil); len(r.model.triages) != 0 || again.result.Refusals["local-1"].Verdict != RefusalHeld {
+		t.Errorf("unchanged dismissal: triage calls %d, refusal %+v", len(r.model.triages), again.result.Refusals["local-1"])
+	}
+}
+
+func TestRefuseFindingRejectsAnOverlongReason(t *testing.T) {
+	r := refusedRound(t, "why")
+	store, _ := NewStateStore(r.stateDir)
+	if _, err := RefuseFinding(store, "feature", "local-1", strings.Repeat("x", maxRefusalReason+1)); err == nil {
+		t.Error("an over-long reason was recorded")
+	}
+}
+
 func TestLocalFixAfterAHeldRefusalResolvesByCode(t *testing.T) {
 	r := refusedRound(t, "I prefer it this way.")
 	r.model.triage = hold

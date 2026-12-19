@@ -612,8 +612,8 @@ codecanary review --base main -o json                       # the next round jud
 
 The next local review judges the reason as triage judges a reply on a pull request (the same prompt):
 
-- **accepted** (dismissed, acknowledged or rebutted) — the finding is closed: not open, not blocking, listed under `refusals_accepted` with the reviewer's one-sentence rationale, kept in the state, and listed in any approval record as waived.
-- **held** — the finding stays open and blocking; `refusals.<fix_ref>` carries `verdict: "held"` and the reviewer's reason. Fix the code, or refuse again with a better reason; the same refusal is not judged twice.
+- **accepted** (acknowledged or rebutted) — the finding is closed: not open, not blocking, listed under `refusals_accepted` with the reviewer's one-sentence rationale, kept in the state, and listed in any approval record as waived.
+- **held** (rejected, or a bare "won't fix" with no reason to judge; a reason is at most 4000 bytes) — the finding stays open and blocking; `refusals.<fix_ref>` carries `verdict: "held"` and the reviewer's reason. Fix the code, or refuse again with a better reason; the same refusal is not judged twice.
 - **fixed anyway** — a code change resolves it as usual.
 
 A round with nothing new but a refusal judges the refusal and finishes normally (no review call). Locally `resolve_accepted_replies` is always on: only refusals are replies there.
