@@ -15,6 +15,9 @@
 #                      which a fresh HOME hides ("Not logged in"). State still
 #                      goes to a temp --state-dir and the config is the
 #                      fixture's own.
+#   E2E_PASS_ENV       names of extra variables to pass through, space
+#                      separated, for a login that lives in the environment
+#                      (e.g. "CLAUDE_CODE_OAUTH_TOKEN")
 #
 # Every codecanary call runs under `env -i` with only PATH (a directory of
 # links to git, claude and a few tools; never gh), HOME (a fresh directory,
@@ -104,10 +107,19 @@ else
 	RUN_HOME=$FAKE_HOME
 fi
 
+# The extra variables E2E_PASS_ENV names, as NAME=value arguments for env.
+EXTRA_ENV=()
+for name in ${E2E_PASS_ENV:-}; do
+	if [ -n "${!name+set}" ]; then
+		EXTRA_ENV+=("$name=${!name}")
+	fi
+done
+
 # cc ARGS...: run codecanary in the minimal environment.
 cc() {
 	env -i PATH="$TOOLS" HOME="$RUN_HOME" USER="${USER:-e2e}" LOGNAME="${LOGNAME:-e2e}" \
 		LANG="${LANG:-C.UTF-8}" TERM="${TERM:-dumb}" ${CLAUDE_CONFIG_DIR:+CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR"} \
+		${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
 		CODECANARY_NO_TELEMETRY=1 "$CODECANARY_BIN" "$@"
 }
 
