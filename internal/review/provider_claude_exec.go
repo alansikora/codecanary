@@ -119,6 +119,33 @@ func claudeExecHiddenPaths(home, configDir string) []string {
 	return addUnique(nil, out...)
 }
 
+// claudeExecReadable are the claudeReviewDenyRules entries left out with
+// execution on. Read deny rules bind sandboxed commands as well as the file
+// tools, and commands can't do without these, as found on macOS:
+//   - /dev, /proc, /sys and /etc: /dev/null, /proc/self, and the TLS and git
+//     configuration (a TLS client fails with "Auto configuration failed",
+//     git with "unable to access '/etc/gitconfig'");
+//   - .git: git in the clone fails with "not a git repository". The clone's
+//     .git is the throwaway copy: no remote, no credentials in its config
+//     (the rule exists for a CI checkout, whose .git/config holds a token).
+//
+// The file tools still can't read outside the clone: --restricted and
+// blockReadsOutsideWorkingDirectories keep them there.
+var claudeExecReadable = map[string]bool{
+	"Read(//proc/**)":        true,
+	"Read(//sys/**)":         true,
+	"Read(//dev/**)":         true,
+	"Read(//etc/**)":         true,
+	"Read(//private/etc/**)": true,
+	"Read(.git/**)":          true,
+}
+
+// claudeExecReviewDenyRules is claudeReviewDenyRules without
+// claudeExecReadable.
+func claudeExecReviewDenyRules() []string {
+	return slices.DeleteFunc(slices.Clone(claudeReviewDenyRules), func(r string) bool { return claudeExecReadable[r] })
+}
+
 // claudeExecReadDenyRules turns the hidden paths into Read deny rules for the
 // file tools. A permission rule takes an absolute path as "//..."
 // (https://code.claude.com/docs/en/permissions#read-and-edit); each path gets
@@ -148,32 +175,41 @@ var claudeExecAlwaysDenied = []string{
 }
 
 // claudeExecEnv returns the CLI's environment for a run with execution on,
-// and the variables denied to the commands it runs. The CLI keeps the
-// credentials it authenticates with (CLAUDE_*); any other variable whose
-// name looks like a credential is dropped outright. Three layers keep what
-// is left out of the commands' environment:
-//   - sandbox.credentials.envVars denies each credential-looking name, and
-//     the names in claudeExecAlwaysDenied, to sandboxed commands;
-//   - CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 strips credentials from every
-//     subprocess the CLI starts (it keeps GITHUB_TOKEN and GH_TOKEN, which
-//     codecanary never passes; scrubClaudeEnv);
+// and the variables denied to the commands it runs. The environment is
+// already an allowlist (resolveEnv: CLAUDE_*, CODECANARY_*, GITHUB_* and a few
+// basics) with codecanary's own secrets scrubbed (scrubClaudeEnv). On top:
+//   - a variable whose name looks like a credential is dropped from the CLI's
+//     environment outright, unless it is a CLAUDE_* one the CLI may log in
+//     with;
+//   - every credential-looking name left, and the names in
+//     claudeExecAlwaysDenied, are denied to sandboxed commands through
+//     sandbox.credentials.envVars, which removes them from the environment
+//     commands start with (checked against v2.1.299);
 //   - a `claude -p` run inside a command doesn't inherit
 //     CLAUDE_CODE_OAUTH_TOKEN (docs: env-vars).
 //
+// CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is deliberately not set: it also strips
+// variables commands need (GIT_CONFIG_GLOBAL, XDG_CACHE_HOME, CARGO_HOME,
+// found on v2.1.299), and on Linux it turns off the sandbox's own list of
+// hidden credential locations.
+//
 // TMPDIR and the tool caches point into the workspace, the only place the
-// commands can write besides the clone.
+// commands can write besides the clone; git reads no global config.
 func claudeExecEnv(env []string, ws *reviewWorkspace) (out, denied []string) {
 	deny := slices.Clone(claudeExecAlwaysDenied)
 	overrides := map[string]string{
-		"TMPDIR":                           ws.Tmp,
-		"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
-		"XDG_CACHE_HOME":                   filepath.Join(ws.Tmp, "cache"),
-		"GOPATH":                           filepath.Join(ws.Tmp, "go"),
-		"GOCACHE":                          filepath.Join(ws.Tmp, "go-build"),
-		"GOMODCACHE":                       filepath.Join(ws.Tmp, "go", "pkg", "mod"),
-		"npm_config_cache":                 filepath.Join(ws.Tmp, "npm"),
-		"PIP_CACHE_DIR":                    filepath.Join(ws.Tmp, "pip"),
-		"CARGO_HOME":                       filepath.Join(ws.Tmp, "cargo"),
+		"TMPDIR":           ws.Tmp,
+		"XDG_CACHE_HOME":   filepath.Join(ws.Tmp, "cache"),
+		"GOPATH":           filepath.Join(ws.Tmp, "go"),
+		"GOCACHE":          filepath.Join(ws.Tmp, "go-build"),
+		"GOMODCACHE":       filepath.Join(ws.Tmp, "go", "pkg", "mod"),
+		"npm_config_cache": filepath.Join(ws.Tmp, "npm"),
+		"PIP_CACHE_DIR":    filepath.Join(ws.Tmp, "pip"),
+		"CARGO_HOME":       filepath.Join(ws.Tmp, "cargo"),
+		// ~/.gitconfig is hidden (claudeReviewDenyRules), and git stops on
+		// a config file it can't read: without this, every git command in
+		// the clone fails with "unable to access '~/.gitconfig'".
+		"GIT_CONFIG_GLOBAL": os.DevNull,
 	}
 	for _, e := range env {
 		key, _, _ := strings.Cut(e, "=")

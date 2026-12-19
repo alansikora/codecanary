@@ -393,7 +393,7 @@ func (p *claudeCLIProvider) claudeSettings() map[string]any {
 		}
 		if p.execRun != nil {
 			permissions["allow"] = []string{"Bash"}
-			permissions["deny"] = slices.Concat(claudeReviewDenyRules,
+			permissions["deny"] = slices.Concat(claudeExecReviewDenyRules(),
 				claudeExecReadDenyRules(claudeExecHiddenPaths(p.execRun.home, lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR"))),
 				claudeExecDenyRules)
 			settings["sandbox"] = claudeExecSandbox(p.execRun, lookupEnvVar(p.env, "CLAUDE_CONFIG_DIR"), claudeExecDomains(p.exec.AllowedDomains), p.deniedEnv)
@@ -484,11 +484,17 @@ func (p *claudeCLIProvider) runExec(ctx context.Context, prompt string, opts Run
 			Stderrf(ansiYellow, "Warning: could not remove the reviewer's throwaway clone %s: %v\n", ws.Dir, err)
 		}
 	}()
+	return p.inWorkspace(ws).run(ctx, prompt, opts)
+}
+
+// inWorkspace returns a copy of the provider set up to run in ws: the CLI
+// runs in the clone, with the environment and sandbox settings for it.
+func (p *claudeCLIProvider) inWorkspace(ws *reviewWorkspace) *claudeCLIProvider {
 	run := *p
 	run.execRun = &claudeExecWorkspace{ws: ws, home: claudeHome(p.env)}
 	run.env, run.deniedEnv = claudeExecEnv(p.env, ws)
 	run.workDir = ws.Clone
-	return run.run(ctx, prompt, opts)
+	return &run
 }
 
 // run is Run for one configured provider: the call, and one retry after a

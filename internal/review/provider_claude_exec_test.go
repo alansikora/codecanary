@@ -76,12 +76,7 @@ func execProvider(t *testing.T, env []string, domains []string) *claudeCLIProvid
 	if p.execErr != nil {
 		t.Fatal(p.execErr)
 	}
-	ws := &reviewWorkspace{Dir: "/scratch", Clone: "/scratch/tree", Tmp: "/scratch/tmp"}
-	run := *p
-	run.execRun = &claudeExecWorkspace{ws: ws, home: "/home/u"}
-	run.env, run.deniedEnv = claudeExecEnv(p.env, ws)
-	run.workDir = ws.Clone
-	return &run
+	return p.inWorkspace(&reviewWorkspace{Dir: "/scratch", Clone: "/scratch/tree", Tmp: "/scratch/tmp"})
 }
 
 const wantExecSandbox = `{
@@ -162,8 +157,8 @@ func TestClaudeExecOn_ArgsAndSandbox(t *testing.T) {
 		deny = append(deny, r.(string))
 	}
 	for _, r := range claudeReviewDenyRules {
-		if !slices.Contains(deny, r) {
-			t.Errorf("review deny rule %s dropped", r)
+		if slices.Contains(deny, r) == claudeExecReadable[r] {
+			t.Errorf("review deny rule %s: in the list = %v, want %v", r, slices.Contains(deny, r), !claudeExecReadable[r])
 		}
 	}
 	for _, r := range []string{"Bash(gh *)", "Bash(op *)", "Bash(git push *)", "Bash(curl *)", "Bash(wget *)", "Bash(ssh *)", "Bash(scp *)", "Bash(security *)",
@@ -183,7 +178,7 @@ func TestClaudeExecOn_ArgsAndSandbox(t *testing.T) {
 			t.Errorf("%s still in the CLI env", gone)
 		}
 	}
-	for _, kept := range []string{"CLAUDE_CODE_OAUTH_TOKEN=tok", "GITHUB_RUN_ID=1", "TMPDIR=/scratch/tmp", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1", "GOCACHE=/scratch/tmp/go-build"} {
+	for _, kept := range []string{"CLAUDE_CODE_OAUTH_TOKEN=tok", "GITHUB_RUN_ID=1", "TMPDIR=/scratch/tmp", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GOCACHE=/scratch/tmp/go-build"} {
 		if !slices.Contains(p.env, kept) {
 			t.Errorf("%s missing from the CLI env %q", kept, p.env)
 		}
