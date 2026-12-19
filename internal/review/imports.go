@@ -43,21 +43,13 @@ func expandImportsAt(root, docPath, content string, limit, depth int, seen map[s
 		return content
 	}
 	var out strings.Builder
-	inFence, fenceMark := false, ""
+	var fence fenceState
 	for _, line := range strings.SplitAfter(content, "\n") {
 		out.WriteString(line)
-		trimmed := strings.TrimLeft(line, " ")
-		if len(line)-len(trimmed) <= 3 && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
-			mark := trimmed[:3]
-			switch {
-			case !inFence:
-				inFence, fenceMark = true, mark
-			case mark == fenceMark:
-				inFence = false
-			}
+		if fence.update(line) {
 			continue
 		}
-		if inFence || out.Len() >= limit {
+		if fence.open || out.Len() >= limit {
 			continue
 		}
 		for _, m := range importTokenRe.FindAllStringSubmatch(maskInlineCode(line), -1) {
@@ -82,6 +74,49 @@ func expandImportsAt(root, docPath, content string, limit, depth int, seen map[s
 		}
 	}
 	return out.String()
+}
+
+// fenceState tracks a CommonMark fenced code block across lines: the opening
+// fence's character and run length decide which line closes it.
+type fenceState struct {
+	open bool
+	char byte
+	size int
+}
+
+// update feeds one line and reports whether it is a fence line (an opening or
+// closing fence), which is never scanned for imports. A fence is a run of at
+// least three backticks or tildes after at most three spaces of indent. The
+// info string of a backtick fence cannot contain a backtick. A fence closes
+// only on a run of the same character, at least as long as the opening run,
+// followed by nothing but whitespace. An unclosed fence runs to the end of the
+// document.
+func (f *fenceState) update(line string) bool {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 || trimmed == "" || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return false
+	}
+	c := trimmed[0]
+	n := 0
+	for n < len(trimmed) && trimmed[n] == c {
+		n++
+	}
+	if n < 3 {
+		return false
+	}
+	rest := trimmed[n:]
+	if f.open {
+		if c != f.char || n < f.size || strings.TrimSpace(rest) != "" {
+			return false
+		}
+		f.open = false
+		return true
+	}
+	if c == '`' && strings.Contains(rest, "`") {
+		return false
+	}
+	f.open, f.char, f.size = true, c, n
+	return true
 }
 
 // maskInlineCode blanks out `code spans` so an @ inside one is not an import.
