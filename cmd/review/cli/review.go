@@ -2,6 +2,8 @@ package cli
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 
 	"github.com/alansikora/codecanary/internal/review"
@@ -27,6 +29,7 @@ var reviewCmd = &cobra.Command{
 		failOn, _ := cmd.Flags().GetString("fail-on")
 
 		tier, _ := cmd.Flags().GetString("tier")
+		intentFile, _ := cmd.Flags().GetString("intent-file")
 
 		if failOn != "" {
 			if err := review.ValidateSeverity(failOn); err != nil {
@@ -36,6 +39,9 @@ var reviewCmd = &cobra.Command{
 
 		// GitHub mode — only when posting. Requires a PR (explicit or auto-detected).
 		if post {
+			if intentFile != "" {
+				return fmt.Errorf("--intent-file is for local reviews; with --post the intent is the PR body's Intent section")
+			}
 			if tier != "" {
 				return fmt.Errorf("--tier is for local reviews; with --post the tier comes from the PR's labels")
 			}
@@ -91,6 +97,13 @@ var reviewCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("local diff failed: %w", err)
 		}
+		if intentFile != "" {
+			text, err := readIntentFile(intentFile, cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			pr.LocalIntent = &text
+		}
 		review.Stderrf(review.ColorCyan, "Reviewing local changes on %s\n", pr.HeadBranch)
 
 		return review.Run(review.RunOptions{
@@ -111,6 +124,21 @@ var reviewCmd = &cobra.Command{
 	},
 }
 
+// readIntentFile returns the text of path, or of stdin when path is "-".
+func readIntentFile(path string, stdin io.Reader) (string, error) {
+	var data []byte
+	var err error
+	if path == "-" {
+		data, err = io.ReadAll(stdin)
+	} else {
+		data, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("--intent-file: %w", err)
+	}
+	return string(data), nil
+}
+
 func init() {
 	reviewCmd.Flags().StringP("repo", "r", "", "GitHub repo (owner/name) — only used with --post")
 	reviewCmd.Flags().StringP("output", "o", "markdown", "Output format: markdown, terminal, or json; auto-upgrades to terminal when stdout is a TTY")
@@ -121,6 +149,7 @@ func init() {
 	reviewCmd.Flags().StringP("base", "b", "", "Base branch for local review (auto-detected if empty)")
 	reviewCmd.Flags().String("fail-on", "", "Exit non-zero when findings at or above this severity exist (critical, bug, warning, suggestion, nitpick)")
 	reviewCmd.Flags().String("tier", "", "Tier to review under (local review; a configured tier name, default: default_tier). With --post the tier comes from the PR's labels")
+	reviewCmd.Flags().String("intent-file", "", "File holding the intent the diff is reviewed against, in place of the PR body (local review with intent.enabled; - reads stdin). Parsed like a PR body; a file with no intent heading is wholly the intent")
 	reviewCmd.PersistentFlags().Bool("dry-run", false, "Show prompt without running Claude")
 	rootCmd.AddCommand(reviewCmd)
 }

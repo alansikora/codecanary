@@ -399,6 +399,9 @@ func run(opts RunOptions, published *bool) (err error) {
 		defer rules.Cleanup()
 	}
 	cfg := rules.Config
+	if pr.LocalIntent != nil && !cfg.IntentEnabled() {
+		return fmt.Errorf("an intent was passed, but intent review is off in the config (set intent.enabled: true); refusing to ignore it")
+	}
 	var tier *Tier
 	if opts.Tier != "" {
 		if tier, err = cfg.NamedTier(opts.Tier); err != nil {
@@ -818,7 +821,9 @@ func runTriage(
 	botLogin := platform.ExcludedAuthor(reviewThreads)
 	triaged := ClassifyThreads(reviewThreads, activityDiff, pr.ValidationDiff(), botLogin, pr.Files, pr.FileContents)
 	intent := ExtractIntent(pr, cfg)
-	applyIntent(triaged, intent, pr.ValidationDiff(), pr.FileContents)
+	applyIntent(triaged, intent, pr.ValidationDiff(), pr.FileContents, func(t TriagedThread) Finding {
+		return threadFinding(platform, reviewThreads, t.Index)
+	})
 	applyBody(triaged, pr)
 	if opts.BodyOnly {
 		keepBodyThreadsOnly(triaged)

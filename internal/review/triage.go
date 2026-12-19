@@ -410,14 +410,14 @@ func codeChangeContext(t ReviewThread, contextDiff string, fileContents map[stri
 // raised (its IntentHash differs), the thread is re-checked even if no code
 // near it changed or it has only a reply: editing the PR body can settle it,
 // like a code change. intent is nil when intent review is off.
-func applyIntent(triaged []TriagedThread, intent *PRIntent, contextDiff string, fileContents map[string]string) {
+func applyIntent(triaged []TriagedThread, intent *PRIntent, contextDiff string, fileContents map[string]string, finding func(TriagedThread) Finding) {
 	if intent == nil {
 		return
 	}
 	hash := intent.Hash()
 	for i := range triaged {
 		t := &triaged[i]
-		f := FindingFromThread(t.Thread)
+		f := finding(*t)
 		if !isIntentFinding(f.ID) {
 			continue
 		}
