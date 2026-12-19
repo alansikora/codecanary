@@ -1,6 +1,7 @@
 package review
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -312,5 +313,25 @@ func TestLocalIncrementalDiffAfterRebaseIgnoresBaseChanges(t *testing.T) {
 	}
 	if strings.Contains(inc, "base-only.txt") {
 		t.Errorf("incremental diff carries the base's own change:\n%s", inc)
+	}
+}
+
+// A same-size edit made right after the index was written must be in the
+// snapshot: the copied index keeps the original's timestamp, so git still
+// re-checks entries that are as new as the index.
+func TestWorkingTreeSnapshotSeesSameSizeEditRightAfterIndexWrite(t *testing.T) {
+	r := localRepo(t)
+	for i := range 20 {
+		r.write("a.txt", fmt.Sprintf("one\nv%02d\nthree\n", i))
+		r.git("add", "a.txt")
+		r.write("a.txt", fmt.Sprintf("one\nw%02d\nthree\n", i))
+		tree, err := WorkingTreeSnapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := r.git("show", tree+":a.txt")
+		if want := fmt.Sprintf("one\nw%02d\nthree", i); strings.TrimSpace(got) != want {
+			t.Fatalf("round %d: snapshot holds %q, want %q", i, got, want)
+		}
 	}
 }

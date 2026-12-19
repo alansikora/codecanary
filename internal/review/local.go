@@ -126,11 +126,23 @@ func copyUserIndex(dst string) bool {
 	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(strings.TrimSpace(path))
+	src := strings.TrimSpace(path)
+	info, err := os.Stat(src)
 	if err != nil {
 		return false
 	}
-	return os.WriteFile(dst, data, 0o600) == nil
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return false
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return false
+	}
+	// Keep the index's own timestamp. Git trusts a cached stat entry only
+	// when the file is older than the index; a copy stamped "now" would make
+	// it trust entries written in the same second as the last index update,
+	// and miss a same-size edit made in that second.
+	return os.Chtimes(dst, info.ModTime(), info.ModTime()) == nil
 }
 
 // treeExists reports whether sha names a tree object in the local object store.
