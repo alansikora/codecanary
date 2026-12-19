@@ -24,6 +24,8 @@ Two platforms, routed strictly by `--post`:
 
 State files are keyed by `owner/repo/branch` so the same branch name across different repos (e.g. `main` in repo A vs. repo B) no longer collides. When the git remote can't be resolved (detached worktree, no remote), state falls back to the legacy `~/.codecanary/state/<branch>.json` path. On first save after the upgrade, any existing legacy file is read once, migrated to the repo-scoped path, and the legacy copy is removed — transparent to the operator.
 
+**State directory override.** `--state-dir <dir>` (on `codecanary review` and `codecanary signoff`) or the `CODECANARY_STATE_DIR` environment variable moves the state out of the home folder, for callers that review in a throwaway clone or with a temporary `HOME`. The flag wins over the variable, the variable over the default. With an override the file is `<dir>/<branch>.json` (slashes in the branch name become dashes): no `<owner>/<repo>` segment, no legacy fallback read, and the legacy file is never deleted, because the caller owns the directory. The directory is created `0700` and the file written `0600`; a relative path is resolved against the working directory at startup. One `StateStore` value (`state.go`) is built once in the CLI and handed to `LocalPlatform` and `signoff`, so every reader and writer agrees on the location. With `--post` the flag is ignored with a warning, like `--base`.
+
 ## Pipeline Steps
 
 ### 0. Rules, tier and skip check
@@ -85,7 +87,7 @@ The platform adapter loads unresolved findings from the last review:
 
 **GitHub PR** (`--post`): Fetches review threads via GraphQL. Filters to CodeCanary findings only (detected by HTML marker comments). Extracts the previous review's HEAD SHA from the most recent review body — clean and all-clear reviews embed this marker too, so the baseline advances even when a push produced no findings. Only reviews the CodeCanary bot posted are read (`fetchBotReviews`), for this and every other marker read back from a review (round count, in-place refresh, minimizing, gate keys): anyone who can comment on the PR can post a review carrying a marker, and a forged baseline naming an unreviewed head would make the next run see no new changes and skip it. Returns unresolved threads, the SHA, and a count for fix_ref numbering.
 
-**Local**: Reads `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json`, which stores the SHA, branch name, and findings array from the previous review. Falls back to `~/.codecanary/state/<branch>.json` when the repo slug can't be resolved or a pre-migration state file is present. Converts saved findings into `ReviewThread` shape for the triage pipeline.
+**Local**: Reads `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json` (or `<dir>/<branch>.json` under `--state-dir`/`CODECANARY_STATE_DIR`), which stores the SHA, branch name, and findings array from the previous review. Falls back to `~/.codecanary/state/<branch>.json` when the repo slug can't be resolved or a pre-migration state file is present. Converts saved findings into `ReviewThread` shape for the triage pipeline.
 
 If no previous findings exist, this is a first review.
 
@@ -250,7 +252,7 @@ In GitHub Actions, `HandleResolutions` may set `resolve_threads` (see Resolving 
 
 **GitHub PR** (`--post`): No-op. State is stored in the review threads themselves (the embedded JSON marker contains the SHA and findings).
 
-**Local**: Writes `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json` with the current HEAD SHA, branch name, and combined findings (still-open + new). If a legacy `~/.codecanary/state/<branch>.json` exists from a pre-migration run, it is removed after the new file lands. This enables incremental reviews on the next run.
+**Local**: Writes `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json` (or `<dir>/<branch>.json` under an override; the legacy file is then left alone) with the current HEAD SHA, branch name, and combined findings (still-open + new). If a legacy `~/.codecanary/state/<branch>.json` exists from a pre-migration run, it is removed after the new file lands. This enables incremental reviews on the next run.
 
 ### 10. Report usage
 

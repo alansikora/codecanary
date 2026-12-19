@@ -12,6 +12,8 @@ The `--config` flag always takes precedence when provided. Otherwise, config res
 
 **Trust.** A repository config that was found by searching, as in (2), comes from whoever wrote the repository, so a local review does not honour the keys that choose what runs or where your stored provider secret goes: `claude_path`, `claude_args` (the program and its command line), `api_base`, `api_key_env` (they could send the secret to another host or variable) and `fix.format_command` (a command line). They are cleared and one warning on stderr names those that were set. Pass the file with `-c <path>` to trust it in full. The personal per-repo config, the legacy global config, `-c` and GitHub Actions (which reads the base branch's config) are not restricted.
 
+**Local review state**: `codecanary review` (without `--post`) remembers its findings between runs in `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json`. To keep it elsewhere (a throwaway clone, a temporary `HOME`), pass `--state-dir <dir>` or set `CODECANARY_STATE_DIR`; the flag wins over the variable. The file is then `<dir>/<branch>.json` (slashes in the branch become dashes), the directory is created `0700`, files are `0600`, and a relative path resolves against the working directory at startup. `codecanary signoff` accepts the same flag and variable. `--state-dir` is ignored with a warning under `--post`. The variable is passed through to the reviewer subprocess like any `CODECANARY_*` variable; it holds only a path.
+
 ## Full config reference
 
 ```yaml
