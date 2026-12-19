@@ -17,6 +17,14 @@ type LocalState struct {
 	Branch     string    `json:"branch"`
 	Findings   []Finding `json:"findings"`
 	ReviewedAt string    `json:"reviewed_at"`
+	// Unread lists the changed files this review left partial (reasons
+	// other than binary/ignored). The next round reviews the files whose
+	// pass failed or whose diff was trimmed again in full; a file stays here
+	// until a round reads it whole. Absent in older state files.
+	Unread []UnreadFile `json:"unread,omitempty"`
+	// LastRef is the highest fix_ref number handed out on this branch, so a
+	// new finding never reuses the fix_ref of one still open.
+	LastRef int `json:"last_ref,omitempty"`
 }
 
 // StateDirEnvVar names the environment variable that overrides where the
@@ -51,6 +59,14 @@ func NewStateStore(flag string) (StateStore, error) {
 
 // overridden reports whether the caller chose the state directory.
 func (s StateStore) overridden() bool { return s.override != "" }
+
+// Dir returns the directory that holds the <branch>.json state files. With
+// the default layout this is the repo-scoped directory (or the legacy one
+// when the repo slug cannot be derived).
+func (s StateStore) Dir() string {
+	preferred, _ := s.filePaths("")
+	return filepath.Dir(preferred)
+}
 
 // Load reads the state file for the given branch.
 // Returns nil, nil if no state file exists.
@@ -96,7 +112,12 @@ func (s StateStore) Save(branch string, state *LocalState) error {
 	}
 
 	state.ReviewedAt = time.Now().UTC().Format(time.RFC3339)
+	return s.write(preferred, legacy, state)
+}
 
+// write stores state at preferred as is, then removes the legacy file (see
+// Save).
+func (s StateStore) write(preferred, legacy string, state *LocalState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling local state: %w", err)

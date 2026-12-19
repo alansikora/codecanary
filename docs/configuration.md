@@ -577,3 +577,23 @@ Exit codes of a local review:
 
 This is a change for existing local users: a local review of a change that used to be trimmed silently now runs several passes, and if a single file still cannot be read whole it exits 1. Pass `--allow-partial` to keep the old exit code.
 
+A file left `pass_failed` or `diff_truncated` is kept in the local state and reviewed again in full by the next round, even when it did not change; the round is complete only when every such file has been read whole.
+
+## Approving a tree for a pre-push gate
+
+A local review records an approval of the git tree it reviewed (the working tree as `git add -A && git commit` would record it) when all of these hold: every changed file was read whole, no new or still-open finding blocks (`warning` or above, the commit-status rule), the working tree did not change while the review ran, and it was not a dry run. A partial review never approves, `--allow-partial` or not. A later review of the same tree that does not approve removes the record.
+
+```sh
+codecanary review --base main --tier tier:high --intent-file intent.md -o json > review.json
+codecanary approved                      # exit 0: HEAD's tree is approved; prints the record
+codecanary approved --merge-base main    # ...and its review was against main's current tip as merge-base
+```
+
+`codecanary review -o json` (local) adds to the result: `tree` (the tree reviewed), `merge_base`, `base_branch`, `complete`, `unread` (`[{path, reason, partial}]`; ignored and binary files have `partial: false`; absent when every file was read), `approved`, and every finding with `id`, `severity` and a `fix_ref` unique on the branch. New findings are in `findings`, earlier ones still open in `still_open`.
+
+`codecanary approved [<tree-ish>]` exits 0 when approved (the record is printed as JSON), 1 when not, 2 when it cannot tell. It reads `--state-dir` / `CODECANARY_STATE_DIR` like `review`, runs git only, and works in a clone with no remote. Records live in `<state dir>/approvals/<tree>.json`.
+
+The record is a file on this machine: it shows a review ran here against that tree, to anyone who trusts this machine's user account. It is not a signature.
+
+A local review now exits 1, after printing its result and saving its state, when the working tree changed while it ran: its findings are about a tree that is no longer checked out.
+

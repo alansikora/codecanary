@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -116,6 +117,9 @@ func FormatMarkdown(result *ReviewResult) string {
 
 	b.WriteString(formatOpenQuestions(result.Questions))
 	b.WriteString(renderCoverageNote(result.Coverage))
+	if line := localGateLine(result); line != "" {
+		fmt.Fprintf(&b, "\n**%s**\n", line)
+	}
 
 	// Embed review data as hidden HTML comment for review data extraction.
 	jsonData, err := json.Marshal(result)
@@ -369,8 +373,38 @@ func FormatTerminal(result *ReviewResult) string {
 
 	writeTerminalOpenQuestions(&b, result.Questions, colors)
 	writeTerminalCoverage(&b, result.Coverage, colors)
+	if line := localGateLine(result); line != "" {
+		style := ansiYellow
+		if *result.Approved {
+			style = ansiGreen
+		}
+		fmt.Fprintf(&b, "\n  %s\n", applyStyle(colors, style, line))
+	}
 
 	return b.String()
+}
+
+// localGateLine is the line a local review ends with: whether it approved
+// the tree it read and, if not, why. "" when the result carries no approval
+// verdict (a pull request).
+func localGateLine(result *ReviewResult) string {
+	if result.Approved == nil {
+		return ""
+	}
+	if *result.Approved {
+		return fmt.Sprintf("Approved: tree %s", result.Tree)
+	}
+	var why []string
+	if result.Complete != nil && !*result.Complete {
+		why = append(why, "not every changed file was read whole")
+	}
+	if state, desc := CommitStatusForFindings(slices.Concat(result.Findings, result.StillOpen)); state != "success" {
+		why = append(why, "open findings ("+desc+")")
+	}
+	if len(why) == 0 {
+		why = append(why, "the working tree changed while the review ran")
+	}
+	return "Not approved: " + strings.Join(why, "; ")
 }
 
 // writeTerminalOpenQuestions lists findings flagged needs_verification in a

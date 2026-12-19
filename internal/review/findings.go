@@ -55,6 +55,20 @@ type ReviewResult struct {
 	// MergeBase is the commit a local review diffed that tree against;
 	// empty for a pull request.
 	MergeBase string `json:"merge_base,omitempty"`
+	// BaseBranch, Complete, Unread and Approved are set by a local review
+	// only (LocalPlatform.Publish) and absent from a pull request's JSON.
+	//
+	// BaseBranch is the branch the merge-base was taken from.
+	BaseBranch string `json:"base_branch,omitempty"`
+	// Complete reports whether every changed file was read whole: no entry
+	// of Unread is partial.
+	Complete *bool `json:"complete,omitempty"`
+	// Unread lists the changed files the review did not read whole, and
+	// why; binary and ignored files are listed with partial false.
+	Unread []UnreadFile `json:"unread,omitempty"`
+	// Approved reports whether the review recorded an approval of Tree
+	// (see approval.go).
+	Approved *bool `json:"approved,omitempty"`
 	// Coverage lists changed files the review did not see in full; nil when
 	// every file was reviewed with its full contents.
 	Coverage *ReviewCoverage `json:"coverage,omitempty"`

@@ -151,6 +151,7 @@ var reviewCmd = &cobra.Command{
 				Branch:       pr.HeadBranch,
 				State:        store,
 				OutputFormat: output,
+				Version:      Version,
 			},
 		})
 	},
