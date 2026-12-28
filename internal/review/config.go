@@ -3,11 +3,13 @@ package review
 import (
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -147,7 +149,8 @@ type ClaudeExecConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// AllowedDomains extends the built-in package registry allowlist the
 	// sandbox lets commands reach (claudeExecRegistries). Each entry is a
-	// host, or *.host for its subdomains.
+	// host, *.host for its subdomains, or 127.0.0.1:<port> for one port on
+	// this machine.
 	AllowedDomains []string `yaml:"allowed_domains"`
 }
 
@@ -172,10 +175,75 @@ func (c *ReviewConfig) dropExec(where string) {
 	Stderrf(ansiYellow, "Warning: claude_review_exec ignored — %s never runs commands; it is for local reviews only.\n", where)
 }
 
-// validClaudeExecDomain matches a sandbox allowlist entry: a host name, or
-// *. followed by one. The sandbox takes nothing else (no scheme, port, path
-// or other wildcard).
+// validClaudeExecDomain matches a sandbox allowlist entry for a remote host:
+// a host name, or *. followed by one (no scheme, port, path or other
+// wildcard). It also matches addresses written with dots and digits, which
+// claudeExecDomainProblem refuses first.
 var validClaudeExecDomain = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// claudeExecLoopbackEntry matches 127.0.0.1 with a port, in its one accepted
+// spelling (no leading zero); isClaudeExecLoopback checks the port's range.
+var claudeExecLoopbackEntry = regexp.MustCompile(`^127\.0\.0\.1:([1-9][0-9]{0,4})$`)
+
+// isClaudeExecLoopback reports whether an allowed_domains entry is
+// 127.0.0.1:<port>, the only way to open something on this machine. The port
+// is required: the sandbox reads 127.0.0.1 alone as every local port.
+func isClaudeExecLoopback(d string) bool {
+	m := claudeExecLoopbackEntry.FindStringSubmatch(d)
+	if m == nil {
+		return false
+	}
+	port, err := strconv.Atoi(m[1])
+	return err == nil && port <= 65535
+}
+
+// claudeExecIPv4Host matches a host that URL parsers read as an IPv4 address:
+// one whose last label is a number, decimal, octal or hexadecimal. It covers
+// the short and odd spellings of loopback (127.1, 0177.0.0.1, 0x7f.1,
+// 2130706433) that net.ParseIP doesn't take.
+var claudeExecIPv4Host = regexp.MustCompile(`(^|\.)([0-9]+|0x[0-9a-f]*)$`)
+
+// claudeExecLocalNames are names, and parents of names, that resolve to this
+// machine: localhost, its mDNS name (<computer>.local) and what Docker
+// Desktop writes to /etc/hosts. Any other name that resolves to loopback is
+// left to the sandbox, which refuses the connection (checked against v2.1.356
+// on macOS).
+var claudeExecLocalNames = []string{"localhost", "localdomain", "local", "docker.internal"}
+
+// isClaudeExecAddress reports whether an allowed_domains entry is an IP
+// address in any spelling, or a name for this machine, with or without a
+// port or a leading "*.".
+func isClaudeExecAddress(d string) bool {
+	d = strings.ToLower(strings.TrimPrefix(d, "*."))
+	if strings.HasPrefix(d, "[") || net.ParseIP(d) != nil {
+		return true
+	}
+	host, _, _ := strings.Cut(d, ":")
+	host = strings.TrimSuffix(host, ".")
+	if claudeExecIPv4Host.MatchString(host) {
+		return true
+	}
+	return slices.ContainsFunc(claudeExecLocalNames, func(n string) bool {
+		return host == n || strings.HasSuffix(host, "."+n)
+	})
+}
+
+// claudeExecDomainProblem says what is wrong with an allowed_domains entry
+// and what to write instead, "" when it is valid.
+func claudeExecDomainProblem(d string) string {
+	host, _, hasPort := strings.Cut(d, ":")
+	switch {
+	case isClaudeExecLoopback(d):
+		return ""
+	case isClaudeExecAddress(d):
+		return "is an IP address or a name for this machine; to open one port on this machine use 127.0.0.1 with that port (1 to 65535), such as 127.0.0.1:8080; for anything else use a host name"
+	case hasPort && validClaudeExecDomain.MatchString(host):
+		return fmt.Sprintf("has a port, which only 127.0.0.1 takes; use %s", host)
+	case !validClaudeExecDomain.MatchString(d):
+		return "is not a host name; use a host such as registry.example.com, *.example.com for its subdomains, or 127.0.0.1:8080 for one port on this machine"
+	}
+	return ""
+}
 
 // validateExec checks claude_review_exec. Its allowed_domains are checked
 // even while it is off, so a typo surfaces before someone turns it on.
@@ -185,8 +253,8 @@ func (c *ReviewConfig) validateExec() error {
 		return nil
 	}
 	for _, d := range e.AllowedDomains {
-		if !validClaudeExecDomain.MatchString(d) {
-			return fmt.Errorf("claude_review_exec.allowed_domains: %q is not a host name; use a host such as registry.example.com, or *.example.com for its subdomains", d)
+		if problem := claudeExecDomainProblem(d); problem != "" {
+			return fmt.Errorf("claude_review_exec.allowed_domains: %q %s", d, problem)
 		}
 	}
 	return nil

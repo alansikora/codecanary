@@ -40,7 +40,8 @@ claude_review_tools: ""         # opt-in tool allowlist for the review call (cla
 claude_review_exec:             # off by default; local reviews only, from a trusted config
   enabled: false                # true: the reviewer also gets Bash, inside Claude Code's sandbox,
                                 # in a throwaway clone (see "Running commands in a local review")
-  allowed_domains: []           # extra hosts commands may reach, on top of the package registries
+  allowed_domains: []           # extra hosts commands may reach, on top of the package registries;
+                                # 127.0.0.1:<port> opens that one port on this machine
 
 review_on: push                 # push (default): review every push; ready: review when the PR
                                 # opens, reopens or turns ready, and skip pushes (see "Reviewing once, at ready")
@@ -251,6 +252,7 @@ claude_review_exec:
   enabled: true
   allowed_domains:              # optional: extends the built-in registry list
     - registry.example.com      # a host, or *.example.com for its subdomains
+    - 127.0.0.1:8080            # one port on this machine (see "A product running on this machine")
 ```
 
 ```sh
@@ -294,6 +296,16 @@ Under `--post` and in the GitHub Action (`Warning: claude_review_exec ignored â€
 
 Two of the reviewer-tool deny rules are left out with execution on, because Read deny rules bind sandboxed commands too and commands can't run without these paths: the system directories (`/dev`, `/proc`, `/sys`, `/etc`: TLS and git need them) and `.git` (git in the clone needs it; it is the throwaway copy, with no remote and no credentials). The file tools still can't read outside the clone. `~/.gitconfig` stays hidden, so git in the clone runs without your global config.
 
+**A product running on this machine.** To let the reviewer call something you started before the review, add its address with its port to `allowed_domains`: `127.0.0.1:8080` opens that port and no other. The port is required (1 to 65535), and `127.0.0.1` is the only spelling taken. Without a port the sandbox would open every local port, databases and a browser's debugging port included, so `127.0.0.1` alone is refused, and so are `localhost`, `0.0.0.0`, `[::1]`, any other IP address, names ending in `.localhost`, `.local`, `.localdomain` or `.docker.internal`, and a port on any other host. codecanary never sets `sandbox.network.allowLocalBinding`, which on macOS opens every local port as well.
+
+Commands reach the address only through the sandbox's proxy. The sandbox lists `127.0.0.1` in `NO_PROXY`, so a client that obeys it connects directly and is refused; the variable has to be emptied for the command. The reviewer's system prompt says so, with the configured addresses and a command that works:
+
+```sh
+NO_PROXY= no_proxy= python3 -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8080/').read().decode())"
+```
+
+Node's `fetch` needs `NODE_USE_ENV_PROXY=1` as well, and `curl` and `wget` are on the deny list. Commands can't listen on a port, so the reviewer can't start the product itself: start it before the review, from the code under review, listening on `127.0.0.1`. Give it no real credentials or data (see [What stays open](#what-stays-open)).
+
 **Platforms.** The sandbox runs on macOS with nothing to install, and on Linux and WSL2 with `bubblewrap` and `socat` installed ([setup](https://code.claude.com/docs/en/sandbox-setup)); on Ubuntu, AppArmor can stop bubblewrap. Where it can't be had, the review fails, and nothing runs unconfined:
 
 ```
@@ -312,9 +324,11 @@ Turning `claude_review_exec` on accepts these. They are not bugs to be fixed lat
 - **The macOS Keychain is a service, not a file.** Hiding `~/Library/Keychains` hides the files, but a process inside the sandbox can still ask the Keychain service for items, and denying the `security` command by name doesn't close that (a script can run it by path). Probe, from inside the sandbox, asking for an item that does not exist (`security find-generic-password -s codecanary-nonexistent-<random>`), by name and as `/usr/bin/security`: both exited 44 with `security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.`, so the Keychain service answered from inside the sandbox (macOS, Darwin arm64, Claude Code 2.1.299). Whether it hands over an item that exists depends on that item's access control list and on macOS prompting you; codecanary does not test that with real items.
 - **Reads are a denylist, not an allowlist.** Commands can read whatever is not hidden above: other folders in your home, other checkouts, the rest of `~/Library`, and credential files of tools that are not on the list. Anything they can read they can try to send to an allowed registry. If a tool you use keeps a secret somewhere else, do not turn this on, or move the secret.
 - **A package registry is also a way out.** Commands can reach the allowed registries, and anything that can reach a registry can send data to it, the tree under review included (publishing a package, or encoding it in requests). Keep `allowed_domains` short.
+- **A local port in `allowed_domains` is open to whatever the reviewer is talked into.** Text in the change can steer it into sending any request to what answers there, with every right that product gives an unauthenticated local caller, and using what it answers. The product runs outside the sandbox: if it can read files, run commands or call other services on request, so can the reviewer through it. Run one that holds no real credentials and no real data, and stop it after the review. The entry names a port, not a program, so whatever listens there during the review is what is opened.
+- **A host name is not checked for where it points.** The sandbox refuses a name in `allowed_domains` that resolves to a loopback address (`blocked: resolved to a loopback address`, macOS, Claude Code 2.1.356). A name that resolves to your computer's address on the network was not tested, so don't add one.
 - **Code installed from a registry runs at install time**, inside the sandbox, with what the sandbox allows: the clone, the scratch directory, the registries.
 - **A change under review can make the review slow or expensive.** It decides what the commands do: a test that loops, a build that downloads a lot. `timeout_minutes` and `max_budget_usd` still bound each call.
-- **Prompt injection now reaches "run something".** Text in the change can steer the reviewer into running commands of its choosing, bounded by the sandbox: no writes outside the clone, no hidden credential files, no network beyond the allowlist.
+- **Prompt injection now reaches "run something".** Text in the change can steer the reviewer into running commands of its choosing, bounded by the sandbox: no writes outside the clone, no hidden credential files, no network beyond the allowlist (a local port you put there included).
 - **The Linux and macOS sandboxes differ** (Seatbelt on macOS, bubblewrap on Linux; for instance wildcards in path lists and the reading of locations created after a command starts behave differently), so the guarantee is not the same on both. Tested: macOS (Darwin arm64, Claude Code 2.1.299), with `scripts/e2e-local-exec.sh` and the real-sandbox tests. Not tested: Linux and WSL2.
 - **It is for repositories whose authors are trusted.** Whoever writes the code you review chooses what runs on your machine, confined only by the sandbox and by what is listed above as open. That is why the GitHub Action, `--post` and the fix job never run commands: there the author is anyone who can open a pull request, and the run holds the repository's secrets.
 

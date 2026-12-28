@@ -431,7 +431,7 @@ func (p *claudeCLIProvider) buildArgs(opts RunOpts) []string {
 		args = append(args, "--effort", p.effort)
 	}
 	if p.execRun != nil {
-		args = append(args, "--append-system-prompt", claudeExecPrompt)
+		args = append(args, "--append-system-prompt", claudeExecSystemPrompt(p.exec.AllowedDomains))
 	}
 	if opts.MaxBudgetUSD > 0 {
 		args = append(args, "--max-budget-usd", fmt.Sprintf("%.2f", opts.MaxBudgetUSD))
