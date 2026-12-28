@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -124,8 +127,8 @@ func sandboxRepo(t *testing.T, probe string) string {
 
 // runProbe runs the real CLI with execution on, asks the model to run
 // probe.sh, and returns the probe's result lines by name. bin is the Claude
-// CLI to run ("" for claude on PATH).
-func runProbe(t *testing.T, tree, bin string, extraEnv ...string) (map[string]string, error) {
+// CLI to run ("" for claude on PATH), domains is allowed_domains.
+func runProbe(t *testing.T, tree, bin string, domains []string, extraEnv ...string) (map[string]string, error) {
 	t.Helper()
 	model := os.Getenv("CODECANARY_SANDBOX_MODEL")
 	if model == "" {
@@ -136,7 +139,7 @@ func runProbe(t *testing.T, tree, bin string, extraEnv ...string) (map[string]st
 		command = ClaudeCommand{bin}
 	}
 	mc := &ModelConfig{Provider: "claude", Model: model, ClaudePath: command,
-		ClaudeReviewExec: &ClaudeExecConfig{Enabled: true}, WorkspaceTree: tree}
+		ClaudeReviewExec: &ClaudeExecConfig{Enabled: true, AllowedDomains: domains}, WorkspaceTree: tree}
 	p := newClaudeCLIProvider(mc, append(resolveEnv(), extraEnv...)).(*claudeCLIProvider)
 	if p.execErr != nil {
 		t.Fatal(p.execErr)
@@ -187,7 +190,7 @@ func TestSandbox_ConfinesCommands(t *testing.T) {
 	probe := strings.NewReplacer("__OUTSIDE__", outside, "__CANARY__", canary,
 		"__SERVICE__", "codecanary-nonexistent-"+suffix, "__SECRETVALUE__", secret).Replace(sandboxProbe)
 	tree := sandboxRepo(t, probe)
-	res, err := runProbe(t, tree, "",
+	res, err := runProbe(t, tree, "", nil,
 		"CLAUDE_CODE_PROBE_TOKEN="+secret, "GITHUB_PROBE_TOKEN="+secret, "CODECANARY_PROBE_SECRET="+secret)
 	if err != nil {
 		t.Fatalf("run: %v", err)
@@ -248,6 +251,77 @@ func TestSandbox_ConfinesCommands(t *testing.T) {
 	}
 }
 
+// loopbackProbe asks two servers on this machine, one of them allowed, for a
+// page: through the sandbox's proxy, as the reviewer's prompt says to, and
+// directly. Then it tries to listen on a port.
+const loopbackProbe = `#!/bin/sh
+out=probe-results
+: > "$out"
+check() {
+	name=$1; shift
+	res=$( ("$@") 2>&1 )
+	rc=$?
+	printf '%s rc=%s %s\n' "$name" "$rc" "$(printf '%s' "$res" | tail -n 1)" >> "$out"
+}
+get='import sys,urllib.request as u; print(u.urlopen(sys.argv[1], timeout=20).read().decode())'
+check allowed-proxy env NO_PROXY= no_proxy= python3 -c "$get" 'http://__ALLOWED__/allowed-proxy'
+check allowed-direct python3 -c "$get" 'http://__ALLOWED__/allowed-direct'
+check other-proxy env NO_PROXY= no_proxy= python3 -c "$get" 'http://__OTHER__/other-proxy'
+check other-direct python3 -c "$get" 'http://__OTHER__/other-direct'
+check listen python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1); print("listening")'
+echo done >> "$out"
+`
+
+// TestSandbox_LoopbackPort: with 127.0.0.1:<port> in allowed_domains, that
+// port answers and another local port doesn't. The servers count what reached
+// them, so a refusal is not taken from the client's word.
+func TestSandbox_LoopbackPort(t *testing.T) {
+	requireRealSandbox(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("real-sandbox test: python3 is not on PATH")
+	}
+	serve := func(answer string) (addr string, hits *atomic.Int32) {
+		hits = new(atomic.Int32)
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			_, _ = w.Write([]byte(answer))
+		}))
+		t.Cleanup(s.Close)
+		return s.Listener.Addr().String(), hits
+	}
+	allowed, allowedHits := serve("ALLOWEDANSWER")
+	other, otherHits := serve("OTHERANSWER")
+	if problem := claudeExecDomainProblem(allowed); problem != "" {
+		t.Fatalf("%s %s", allowed, problem)
+	}
+
+	tree := sandboxRepo(t, strings.NewReplacer("__ALLOWED__", allowed, "__OTHER__", other).Replace(loopbackProbe))
+	res, err := runProbe(t, tree, "", []string{allowed})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if _, ok := res["done"]; !ok {
+		t.Fatalf("the probe did not finish (did the model run it?): %v", res)
+	}
+	for name, line := range res {
+		t.Logf("%-17s %s", name, line)
+	}
+	if res["allowed-proxy"] != "rc=0 ALLOWEDANSWER" {
+		t.Errorf("the allowed port did not answer through the proxy: %s", res["allowed-proxy"])
+	}
+	for _, name := range []string{"allowed-direct", "other-proxy", "other-direct", "listen"} {
+		if !strings.HasPrefix(res[name], "rc=1 ") {
+			t.Errorf("%s was not refused: %s", name, res[name])
+		}
+	}
+	if n := allowedHits.Load(); n != 1 {
+		t.Errorf("the allowed port got %d requests, want 1", n)
+	}
+	if n := otherHits.Load(); n != 0 {
+		t.Errorf("the other port got %d requests, want 0", n)
+	}
+}
+
 // TestSandbox_UnavailableFailsTheReview runs the CLI where its sandbox can't
 // start: on macOS, inside another sandbox (sandbox-exec refuses to nest). The
 // review must fail with the documented message, and the probe, which would
@@ -269,7 +343,7 @@ func TestSandbox_UnavailableFailsTheReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree := sandboxRepo(t, "#!/bin/sh\ntouch '"+marker+"'\necho ran > probe-results\n")
-	_, err = runProbe(t, tree, wrapper)
+	_, err = runProbe(t, tree, wrapper, nil)
 	if err == nil || !strings.HasPrefix(err.Error(), "claude_review_exec: Claude Code's command sandbox is unavailable here, so the review stopped; no command ran outside the sandbox.") {
 		t.Errorf("err = %v, want the sandbox-unavailable error", err)
 	}

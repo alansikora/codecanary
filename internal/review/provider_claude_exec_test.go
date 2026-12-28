@@ -695,7 +695,82 @@ func TestRunFix_DropsExec(t *testing.T) {
 	}
 }
 
+// A port on this machine reaches the sandbox settings as written, and is the
+// only thing about them that changes: in particular no allowLocalBinding,
+// which on macOS would open every local port.
+func TestClaudeExecOn_LoopbackPort(t *testing.T) {
+	env := []string{"PATH=/usr/bin", "HOME=/home/u", "CLAUDE_CODE_OAUTH_TOKEN=tok", "CLAUDE_EXTRA_SECRET=s"}
+	args := execProvider(t, env, []string{"registry.example.com", "127.0.0.1:48731", "127.0.0.1:9000", "127.0.0.1:48731"}).buildArgs(RunOpts{})
+
+	var want map[string]any
+	if err := json.Unmarshal([]byte(strings.Replace(wantExecSandbox, `"registry.example.com"]`, `"registry.example.com", "127.0.0.1:48731", "127.0.0.1:9000"]`, 1)), &want); err != nil {
+		t.Fatal(err)
+	}
+	if got := settingsArg(t, args)["sandbox"]; !reflect.DeepEqual(got, any(want)) {
+		t.Errorf("sandbox = %v\nwant %v", got, want)
+	}
+	if strings.Contains(argValue(args, "--settings"), "allowLocalBinding") {
+		t.Error("allowLocalBinding is in the settings")
+	}
+
+	wantPrompt := claudeExecPrompt + " Commands can also reach these addresses on this machine, where the product under review may be running, and no other local port: 127.0.0.1:48731, 127.0.0.1:9000." +
+		" A direct connection is refused: the client must go through the proxy in HTTP_PROXY, with NO_PROXY and no_proxy emptied for that command." +
+		" This works: `NO_PROXY= no_proxy= python3 -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:48731/').read().decode())\"`." +
+		" Node's fetch also needs NODE_USE_ENV_PROXY=1. curl and wget are denied." +
+		" Commands cannot listen on a port, so do not start a server."
+	if got := argValue(args, "--append-system-prompt"); got != wantPrompt {
+		t.Errorf("--append-system-prompt = %q\nwant %q", got, wantPrompt)
+	}
+}
+
 // ── Validation ──
+
+func TestClaudeExecDomainProblem(t *testing.T) {
+	for _, d := range []string{
+		"registry.example.com", "*.example.com", "1password.example.com", "3.example.com", "local.example.com", "localhost.example.com", "0x7f.example.com",
+		"127.0.0.1:1", "127.0.0.1:80", "127.0.0.1:48731", "127.0.0.1:65535",
+	} {
+		if got := claudeExecDomainProblem(d); got != "" {
+			t.Errorf("%q refused: %s", d, got)
+		}
+	}
+
+	const (
+		address = "is an IP address or a name for this machine; to open one port on this machine use 127.0.0.1 with that port (1 to 65535), such as 127.0.0.1:8080; for anything else use a host name"
+		notHost = "is not a host name; use a host such as registry.example.com, *.example.com for its subdomains, or 127.0.0.1:8080 for one port on this machine"
+	)
+	refused := map[string][]string{
+		address: {
+			// No port, or not a port: every local port, or nonsense.
+			"127.0.0.1", "127.0.0.1.", "127.0.0.1:", "127.0.0.1:*", "127.0.0.1:0", "127.0.0.1:080", "127.0.0.1:65536", "127.0.0.1:99999", "127.0.0.1:100000",
+			"127.0.0.1:-1", "127.0.0.1:+80", "127.0.0.1:80-90", "127.0.0.1:80,81", "127.0.0.1:80/", "127.0.0.1:80 ", " 127.0.0.1:80", "user@127.0.0.1:80", "127.0.0.1:80\n", "127.0.0.1:80:80", "127.0.0.1:http",
+			// Other spellings of loopback.
+			"127.1", "127.1:80", "127.0.1", "127.0.0.2", "127.0.0.2:80", "127.255.255.254", "127.000.000.001:80", "0177.0.0.1", "0177.0.0.1:80",
+			"0x7f.0.0.1", "0x7f.1", "0x7f.0.0.0x1:80", "0X7F.1", "2130706433", "2130706433:80", "0x7f000001", "017700000001", "127.0.0.1.:80",
+			"*.127.0.0.1", "*.0.0.1", "*.127.0.0.1:80", "*.1",
+			"localhost", "localhost:80", "LOCALHOST", "localhost.", "*.localhost", "app.localhost", "app.localhost:80", "localhost.localdomain",
+			"0.0.0.0", "0.0.0.0:80", "0", "0:80", "0.0",
+			"[::1]", "[::1]:80", "::1", "[::]", "::", "[::ffff:127.0.0.1]:80", "::ffff:127.0.0.1", "::ffff:7f00:1", "[0:0:0:0:0:0:0:1]:80",
+			// Names and addresses that reach this machine from outside.
+			"my-mac.local", "my-mac.local:80", "*.my-mac.local", "host.docker.internal", "kubernetes.docker.internal:80",
+			"10.0.0.5", "192.168.1.10", "192.168.1.10:80", "172.16.0.1", "169.254.169.254", "203.0.113.7", "1.2.3",
+		},
+		notHost: {
+			"", "*", "*:80", ":80", "registry", "registry:80", "*.com", "a.*.example.com", "*example.com", "Registry.example.com", "registry.example.com.", "-a.example.com",
+			"http://127.0.0.1:80", "http://localhost:80", "https://evil.example/x", "registry.example.com/path",
+			"１２７.0.0.a", "exämple.com",
+		},
+		"has a port, which only 127.0.0.1 takes; use registry.example.com": {"registry.example.com:443", "registry.example.com:*", "registry.example.com:"},
+		"has a port, which only 127.0.0.1 takes; use *.example.com":        {"*.example.com:443"},
+	}
+	for want, entries := range refused {
+		for _, d := range entries {
+			if got := claudeExecDomainProblem(d); got != want {
+				t.Errorf("%q: got %q\nwant %q", d, got, want)
+			}
+		}
+	}
+}
 
 func TestValidate_Exec(t *testing.T) {
 	base := func() *ReviewConfig {
@@ -703,13 +778,19 @@ func TestValidate_Exec(t *testing.T) {
 	}
 	c := base()
 	c.ClaudeReviewExec.AllowedDomains = []string{"https://evil.example/x"}
-	if err := c.Validate(); err == nil || err.Error() != `claude_review_exec.allowed_domains: "https://evil.example/x" is not a host name; use a host such as registry.example.com, or *.example.com for its subdomains` {
+	if err := c.Validate(); err == nil || err.Error() != `claude_review_exec.allowed_domains: "https://evil.example/x" is not a host name; use a host such as registry.example.com, *.example.com for its subdomains, or 127.0.0.1:8080 for one port on this machine` {
 		t.Errorf("err = %v", err)
 	}
 	c = base()
-	c.ClaudeReviewExec.AllowedDomains = []string{"registry.example.com", "*.pkg.example.com"}
+	c.ClaudeReviewExec.AllowedDomains = []string{"registry.example.com", "*.pkg.example.com", "127.0.0.1:48731"}
 	if err := c.Validate(); err != nil {
 		t.Errorf("valid domains rejected: %v", err)
+	}
+	// Checked while the key is off too, as every entry is.
+	c = base()
+	c.ClaudeReviewExec = &ClaudeExecConfig{AllowedDomains: []string{"registry.example.com", "127.0.0.1"}}
+	if err := c.Validate(); err == nil || err.Error() != `claude_review_exec.allowed_domains: "127.0.0.1" is an IP address or a name for this machine; to open one port on this machine use 127.0.0.1 with that port (1 to 65535), such as 127.0.0.1:8080; for anything else use a host name` {
+		t.Errorf("err = %v", err)
 	}
 	c = base()
 	c.ClaudeArgs = []string{"--add-dir=/"}

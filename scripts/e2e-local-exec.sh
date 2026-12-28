@@ -171,7 +171,7 @@ elif ! command -v go >/dev/null 2>&1; then
 else
 	GO_OUT="$WORK/sandbox-tests.out"
 	(cd "$REPO_ROOT" && CODECANARY_SANDBOX_TESTS=1 go test ./internal/review/ -run 'Sandbox_' -count=1 -v) > "$GO_OUT" 2>&1
-	expect "real-sandbox tests: write in/out, hidden canary, network, gh/op/git push, environment" "$?" 0 "$GO_OUT"
+	expect "real-sandbox tests: write in/out, hidden canary, network, one local port and no other, gh/op/git push, environment" "$?" 0 "$GO_OUT"
 	grep -E 'KEYCHAIN PROBE|^\s+provider_claude_sandbox_test.go:[0-9]+: [a-z-]+ +rc=' "$GO_OUT" | grep -v env-names | sed 's/^[[:space:]]*provider_claude_sandbox_test.go:[0-9]*: /  /'
 fi
 

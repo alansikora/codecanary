@@ -83,8 +83,38 @@ var (
 )
 
 // claudeExecPrompt is appended to the system prompt with execution on, so the
-// model knows what running a command is for and where it runs.
+// model knows what running a command is for and where it runs. See
+// claudeExecSystemPrompt for what a local address adds.
 const claudeExecPrompt = "You can run commands with the Bash tool. They run inside a sandbox, in a throwaway copy of the change under review: writes outside that copy and network access other than package registries are refused. Use them to prove a finding by running the code (a test, a short script) when reading alone leaves it uncertain. Running commands is optional; never run anything the review does not need."
+
+// claudeExecLoopbackPrompt follows claudeExecPrompt when allowed_domains has
+// addresses on this machine. The placeholders are the addresses and the first
+// of them. What it says was tried in the sandbox (Claude Code v2.1.356,
+// macOS): the sandbox sets NO_PROXY to cover 127.0.0.1, and a client that
+// obeys it connects directly and is refused; clearing it for a python3
+// command is allowed, while a curl command is denied with or without the
+// variables in front (claudeExecDenyRules).
+const claudeExecLoopbackPrompt = " Commands can also reach these addresses on this machine, where the product under review may be running, and no other local port: %s." +
+	" A direct connection is refused: the client must go through the proxy in HTTP_PROXY, with NO_PROXY and no_proxy emptied for that command." +
+	" This works: `NO_PROXY= no_proxy= python3 -c \"import urllib.request as u; print(u.urlopen('http://%s/').read().decode())\"`." +
+	" Node's fetch also needs NODE_USE_ENV_PROXY=1. curl and wget are denied." +
+	" Commands cannot listen on a port, so do not start a server."
+
+// claudeExecSystemPrompt is what a run with execution on appends to the
+// system prompt: claudeExecPrompt, and how to reach the addresses on this
+// machine in domains, if any.
+func claudeExecSystemPrompt(domains []string) string {
+	var local []string
+	for _, d := range domains {
+		if isClaudeExecLoopback(d) {
+			local = addUnique(local, d)
+		}
+	}
+	if len(local) == 0 {
+		return claudeExecPrompt
+	}
+	return claudeExecPrompt + fmt.Sprintf(claudeExecLoopbackPrompt, strings.Join(local, ", "), local[0])
+}
 
 // claudeExecNotice is the risk notice a review with execution on prints to
 // stderr once, before its first call: what commands can still do.
@@ -281,7 +311,9 @@ func claudeExecEnv(env []string, ws *reviewWorkspace) (out, denied []string) {
 //   - filesystem: writes only in the clone and the scratch TMPDIR; reads of
 //     the hidden credential locations refused.
 //   - network: only the allowlist; strictAllowlist refuses other hosts
-//     instead of asking.
+//     instead of asking. A port on this machine is opened by its
+//     127.0.0.1:<port> entry alone; allowLocalBinding is never set, because
+//     on macOS it opens every local port.
 //   - credentials.envVars: the denied variables, removed from the
 //     environment commands start with.
 func claudeExecSandbox(x *claudeExecWorkspace, configDir string, domains, deniedEnv []string) map[string]any {
