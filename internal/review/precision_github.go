@@ -19,7 +19,8 @@ import (
 
 // Review policy files on the default branch, the source of rule ids. The
 // local one is appended to the shared one, as when CI reads them
-// (mergeLocalPolicy).
+// (mergeLocalPolicy). config.yml is not a source: loadConfig ignores a
+// `rules:` there (ReviewConfig.Rules is yaml:"-").
 const (
 	reviewPolicyPath      = ".codecanary/review.yml"
 	reviewLocalPolicyPath = ".codecanary/review.local.yml"
@@ -144,7 +145,7 @@ type threadResolutionsPage struct {
 // keyed by the database id of the thread's first comment.
 func fetchThreadStates(owner, name string, number int, states map[int64]ThreadState) error {
 	out, err := runGhJSON("api", "graphql", "--paginate",
-		"-F", "owner="+owner, "-F", "name="+name, "-F", fmt.Sprintf("number=%d", number),
+		"-f", "owner="+owner, "-f", "name="+name, "-F", fmt.Sprintf("number=%d", number),
 		"-f", "query="+threadResolutionsQuery)
 	if err != nil {
 		return fmt.Errorf("fetching review threads of PR #%d: %w", number, err)

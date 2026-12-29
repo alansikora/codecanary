@@ -41,7 +41,8 @@ posted under another login (review --post with a personal token) are
 reported on stderr and skipped.
 
 Rules come from .codecanary/review.yml on the repository's default branch,
-with .codecanary/review.local.yml appended when it is committed there.
+with .codecanary/review.local.yml appended when it is committed there. A
+rules: key in config.yml is not read, as in a review.
 Findings whose id is not a configured rule share one row.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
