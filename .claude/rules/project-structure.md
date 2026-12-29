@@ -23,6 +23,7 @@ cmd/
       approved.go  # codecanary approved [tree-ish] — offline: did a local review approve this tree?
       refuse.go    # codecanary refuse <finding> --reason — refuse a local finding
       costs.go     # codecanary costs — usage summary from a review run
+      precision.go # codecanary review precision — each rule's precision from the bot's review threads (reads GitHub only)
       upgrade.go   # codecanary upgrade — self-update, then offer a skill refresh
       install_skill.go # codecanary install-skill — write embedded Claude skill to disk
       setup.go     # codecanary setup [local|github]

@@ -46,6 +46,8 @@ formatter.go         # JSON/Markdown/Terminal output formatting
 usage.go             # Token tracking, budget checking
 github.go            # GitHub API calls (fetch threads, post reviews)
 comments.go          # PR review comment fetch + finding marker parser + review-check watcher
+precision.go         # Precision per rule from thread dispositions (pure counting + markdown/JSON)
+precision_github.go  # GitHub reads for precision: repo review comments, thread states, rule ids
 checks.go            # Required-check fetch/wait for `codecanary checks`
 mode.go              # DetectMode() for `codecanary mode`
 review_on.go         # review_on: ready skip logic
