@@ -76,6 +76,20 @@ func (c *ReviewConfig) ResolveTier(labels []string) *Tier {
 	return &Tier{Name: name, Config: c.Tiers[name]}
 }
 
+// NamedTier returns the configured tier called name, for a caller that names
+// the tier itself instead of carrying a label (a local review has no PR). It
+// fails when no tiers are configured or name is not one of them, listing the
+// ones that are.
+func (c *ReviewConfig) NamedTier(name string) (*Tier, error) {
+	if c == nil || len(c.Tiers) == 0 {
+		return nil, fmt.Errorf("--tier %q: the config has no tiers", name)
+	}
+	if !c.IsTierLabel(name) {
+		return nil, fmt.Errorf("--tier %q is not a configured tier (configured: %s)", name, strings.Join(slices.Sorted(maps.Keys(c.Tiers)), ", "))
+	}
+	return &Tier{Name: name, Config: c.Tiers[name]}, nil
+}
+
 // IsTierLabel reports whether label is one of the configured tiers.
 func (c *ReviewConfig) IsTierLabel(label string) bool {
 	if c == nil {

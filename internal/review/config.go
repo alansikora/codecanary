@@ -3,11 +3,13 @@ package review
 import (
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,23 +23,23 @@ func isValidURL(s string) bool {
 }
 
 type ReviewConfig struct {
-	Version      int      `yaml:"version"`
-	Rules        []Rule   `yaml:"-"`
-	Context      string   `yaml:"-"`
-	Ignore       []string `yaml:"-"`
-	MaxFileSize  int      `yaml:"max_file_size"`   // per-file content limit in bytes (default 100KB)
-	MaxTotalSize int      `yaml:"max_total_size"`  // total file content limit in bytes (default 500KB)
-	MaxDiffSize  int      `yaml:"max_diff_size"`   // diff size limit in bytes for the review prompt (default 300KB)
-	MaxBudgetUSD float64  `yaml:"max_budget_usd"`  // per-invocation spending limit in USD (default 0 = unlimited)
-	TimeoutMins  int      `yaml:"timeout_minutes"` // per-invocation timeout in minutes (0 = the provider default: 10 for claude, 5 for the API providers)
-	ReviewModel  string   `yaml:"review_model"`    // model for main review (required)
-	TriageModel  string   `yaml:"triage_model"`    // model for thread re-evaluation (required)
-	AdvisorModel string   `yaml:"advisor_model"`   // optional advisor model for mid-generation strategic guidance (anthropic & claude providers only)
-	Provider     string   `yaml:"provider"`        // "anthropic", "openai", "openrouter", or "claude"
-	APIBase      string   `yaml:"api_base"`        // override base URL (openai provider only)
-	APIKeyEnv    string   `yaml:"api_key_env"`     // env var name for API key (default depends on provider)
-	ClaudeArgs   []string `yaml:"claude_args"`     // extra args passed to the Claude CLI binary (claude provider only)
-	ClaudePath   string   `yaml:"claude_path"`     // path to Claude CLI binary (default: "claude")
+	Version      int           `yaml:"version"`
+	Rules        []Rule        `yaml:"-"`
+	Context      string        `yaml:"-"`
+	Ignore       []string      `yaml:"-"`
+	MaxFileSize  int           `yaml:"max_file_size"`   // per-file content limit in bytes (default 100KB)
+	MaxTotalSize int           `yaml:"max_total_size"`  // total file content limit in bytes (default 500KB)
+	MaxDiffSize  int           `yaml:"max_diff_size"`   // diff size limit in bytes for the review prompt (default 300KB)
+	MaxBudgetUSD float64       `yaml:"max_budget_usd"`  // per-invocation spending limit in USD (default 0 = unlimited)
+	TimeoutMins  int           `yaml:"timeout_minutes"` // per-invocation timeout in minutes (0 = the provider default: 10 for claude, 5 for the API providers)
+	ReviewModel  string        `yaml:"review_model"`    // model for main review (required)
+	TriageModel  string        `yaml:"triage_model"`    // model for thread re-evaluation (required)
+	AdvisorModel string        `yaml:"advisor_model"`   // optional advisor model for mid-generation strategic guidance (anthropic & claude providers only)
+	Provider     string        `yaml:"provider"`        // "anthropic", "openai", "openrouter", or "claude"
+	APIBase      string        `yaml:"api_base"`        // override base URL (openai provider only)
+	APIKeyEnv    string        `yaml:"api_key_env"`     // env var name for API key (default depends on provider)
+	ClaudeArgs   []string      `yaml:"claude_args"`     // extra args passed to the Claude CLI binary (claude provider only)
+	ClaudePath   ClaudeCommand `yaml:"claude_path"`     // the Claude CLI, or a program and its leading arguments (default: "claude")
 	// ClaudeReviewTools, when non-empty, enables the listed tools for the
 	// review model (claude provider only): a comma-separated list of tool
 	// names passed to the Claude CLI's `--tools` flag (e.g. "Read,Grep,Glob").
@@ -50,8 +52,13 @@ type ReviewConfig struct {
 	// callers still match?) without writing, executing or reaching the network.
 	// Triage stays single-shot regardless — only the review-model invocation
 	// gets tools.
-	ClaudeReviewTools string            `yaml:"claude_review_tools"`
-	Evaluation        *EvaluationConfig `yaml:"evaluation"`
+	ClaudeReviewTools string `yaml:"claude_review_tools"`
+	// ClaudeReviewExec lets the local reviewer run commands (claude provider
+	// only), inside Claude Code's sandbox, in a throwaway clone of the tree
+	// under review. Off by default, and honoured only on a local review from
+	// a config the caller trusts; see ClaudeExecConfig.
+	ClaudeReviewExec *ClaudeExecConfig `yaml:"claude_review_exec"`
+	Evaluation       *EvaluationConfig `yaml:"evaluation"`
 	// ReviewOn picks which pull request events review in GitHub mode: "push"
 	// (the default, also "") reviews every push; "ready" reviews when the PR
 	// opens, reopens or turns ready for review, and skips pushes to a PR that
@@ -77,6 +84,180 @@ type ReviewConfig struct {
 	// author's reply (dismissed, acknowledged, rebutted) instead of keeping
 	// it open, and answers a reply it does not accept once.
 	ResolveAcceptedReplies bool `yaml:"resolve_accepted_replies"`
+}
+
+// ClaudeCommand is claude_path: the program that runs the Claude CLI, then
+// arguments placed before everything codecanary passes it. In YAML it is a
+// string (the program alone, never split on spaces, since a path may hold
+// them) or a list (the program, then its leading arguments), so a launcher
+// that picks an account or profile can stand in for the CLI:
+// [my-launcher, work-profile]. Empty means "claude" on PATH.
+type ClaudeCommand []string
+
+// UnmarshalYAML reads claude_path in either form. An empty string is unset,
+// as before; an empty list or an empty element is an error.
+func (c *ClaudeCommand) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		var s string
+		if err := n.Decode(&s); err != nil {
+			return err
+		}
+		*c = nil
+		if s != "" {
+			*c = ClaudeCommand{s}
+		}
+		return nil
+	case yaml.SequenceNode:
+		var list []string
+		if err := n.Decode(&list); err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			return fmt.Errorf("claude_path is an empty list; give the program first, then its arguments, e.g. [my-launcher, work-profile]")
+		}
+		for i, arg := range list {
+			if strings.TrimSpace(arg) == "" {
+				return fmt.Errorf("claude_path[%d] is empty", i)
+			}
+		}
+		*c = list
+		return nil
+	default:
+		return fmt.Errorf("line %d: claude_path must be a path or a list of a program and its arguments", n.Line)
+	}
+}
+
+// orDefault returns c, or the Claude CLI on PATH when c is unset. The first
+// element of the result is the program to run.
+func (c ClaudeCommand) orDefault() ClaudeCommand {
+	if len(c) == 0 {
+		return ClaudeCommand{"claude"}
+	}
+	return c
+}
+
+// ClaudeExecConfig is the `claude_review_exec:` block of config.yml. With
+// Enabled the reviewer gets Bash next to Read, Grep and Glob, so it can prove
+// a finding by running the code. The claude provider runs it in a throwaway
+// clone of the reviewed tree, under a sandbox it generates for every run
+// (see provider_claude_exec.go); where that sandbox can't start, the review
+// fails. It is never honoured from an auto-discovered repository config
+// (dropUntrustedKeys), under --post or the GitHub Action (GithubPlatform's
+// LoadRules) or in the fix job (RunFix): see dropExec.
+type ClaudeExecConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// AllowedDomains extends the built-in package registry allowlist the
+	// sandbox lets commands reach (claudeExecRegistries). Each entry is a
+	// host, *.host for its subdomains, or 127.0.0.1:<port> for one port on
+	// this machine.
+	AllowedDomains []string `yaml:"allowed_domains"`
+}
+
+// ExecEnabled reports whether claude_review_exec is on.
+func (c *ReviewConfig) ExecEnabled() bool {
+	return c != nil && c.ClaudeReviewExec.On()
+}
+
+// On reports whether e is set and enabled.
+func (e *ClaudeExecConfig) On() bool {
+	return e != nil && e.Enabled
+}
+
+// dropExec turns claude_review_exec off, saying why, when it is on. The
+// GitHub platform and the fix job call it: neither ever runs commands,
+// whatever the config says.
+func (c *ReviewConfig) dropExec(where string) {
+	if !c.ExecEnabled() {
+		return
+	}
+	c.ClaudeReviewExec = nil
+	Stderrf(ansiYellow, "Warning: claude_review_exec ignored — %s never runs commands; it is for local reviews only.\n", where)
+}
+
+// validClaudeExecDomain matches a sandbox allowlist entry for a remote host:
+// a host name, or *. followed by one (no scheme, port, path or other
+// wildcard). It also matches addresses written with dots and digits, which
+// claudeExecDomainProblem refuses first.
+var validClaudeExecDomain = regexp.MustCompile(`^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+// claudeExecLoopbackEntry matches 127.0.0.1 with a port, in its one accepted
+// spelling (no leading zero); isClaudeExecLoopback checks the port's range.
+var claudeExecLoopbackEntry = regexp.MustCompile(`^127\.0\.0\.1:([1-9][0-9]{0,4})$`)
+
+// isClaudeExecLoopback reports whether an allowed_domains entry is
+// 127.0.0.1:<port>, the only way to open something on this machine. The port
+// is required: the sandbox reads 127.0.0.1 alone as every local port.
+func isClaudeExecLoopback(d string) bool {
+	m := claudeExecLoopbackEntry.FindStringSubmatch(d)
+	if m == nil {
+		return false
+	}
+	port, err := strconv.Atoi(m[1])
+	return err == nil && port <= 65535
+}
+
+// claudeExecIPv4Host matches a host that URL parsers read as an IPv4 address:
+// one whose last label is a number, decimal, octal or hexadecimal. It covers
+// the short and odd spellings of loopback (127.1, 0177.0.0.1, 0x7f.1,
+// 2130706433) that net.ParseIP doesn't take.
+var claudeExecIPv4Host = regexp.MustCompile(`(^|\.)([0-9]+|0x[0-9a-f]*)$`)
+
+// claudeExecLocalNames are names, and parents of names, that resolve to this
+// machine: localhost, its mDNS name (<computer>.local) and what Docker
+// Desktop writes to /etc/hosts. Any other name that resolves to loopback is
+// left to the sandbox, which refuses the connection (checked against v2.1.356
+// on macOS).
+var claudeExecLocalNames = []string{"localhost", "localdomain", "local", "docker.internal"}
+
+// isClaudeExecAddress reports whether an allowed_domains entry is an IP
+// address in any spelling, or a name for this machine, with or without a
+// port or a leading "*.".
+func isClaudeExecAddress(d string) bool {
+	d = strings.ToLower(strings.TrimPrefix(d, "*."))
+	if strings.HasPrefix(d, "[") || net.ParseIP(d) != nil {
+		return true
+	}
+	host, _, _ := strings.Cut(d, ":")
+	host = strings.TrimSuffix(host, ".")
+	if claudeExecIPv4Host.MatchString(host) {
+		return true
+	}
+	return slices.ContainsFunc(claudeExecLocalNames, func(n string) bool {
+		return host == n || strings.HasSuffix(host, "."+n)
+	})
+}
+
+// claudeExecDomainProblem says what is wrong with an allowed_domains entry
+// and what to write instead, "" when it is valid.
+func claudeExecDomainProblem(d string) string {
+	host, _, hasPort := strings.Cut(d, ":")
+	switch {
+	case isClaudeExecLoopback(d):
+		return ""
+	case isClaudeExecAddress(d):
+		return "is an IP address or a name for this machine; to open one port on this machine use 127.0.0.1 with that port (1 to 65535), such as 127.0.0.1:8080; for anything else use a host name"
+	case hasPort && validClaudeExecDomain.MatchString(host):
+		return fmt.Sprintf("has a port, which only 127.0.0.1 takes; use %s", host)
+	case !validClaudeExecDomain.MatchString(d):
+		return "is not a host name; use a host such as registry.example.com, *.example.com for its subdomains, or 127.0.0.1:8080 for one port on this machine"
+	}
+	return ""
+}
+
+// validateExec checks claude_review_exec. Its allowed_domains are checked
+// even while it is off, so a typo surfaces before someone turns it on.
+func (c *ReviewConfig) validateExec() error {
+	e := c.ClaudeReviewExec
+	if e == nil {
+		return nil
+	}
+	for _, d := range e.AllowedDomains {
+		if problem := claudeExecDomainProblem(d); problem != "" {
+			return fmt.Errorf("claude_review_exec.allowed_domains: %q %s", d, problem)
+		}
+	}
+	return nil
 }
 
 // FixConfig is the `fix:` block of config.yml. See docs/review-flow.md
@@ -174,8 +355,8 @@ type ModelConfig struct {
 	AdvisorModel string // optional advisor model; when set, enables the server-side advisor tool (anthropic & claude providers only)
 	APIBase      string
 	APIKeyEnv    string
-	ClaudeArgs   []string // forwarded to claudeCLIProvider; ignored by other providers
-	ClaudePath   string   // forwarded to claudeCLIProvider; empty means "claude"
+	ClaudeArgs   []string      // forwarded to claudeCLIProvider; ignored by other providers
+	ClaudePath   ClaudeCommand // forwarded to claudeCLIProvider; empty means "claude"
 	// ClaudeReviewTools, when non-empty, replaces the default `--tools ""`
 	// argument the claude provider uses to disable built-in tools. Set only on
 	// the review provider (not triage). See ReviewConfig.ClaudeReviewTools.
@@ -184,6 +365,16 @@ type ModelConfig struct {
 	// the repository root, under the provider's confinement (see
 	// FixCapability). Set only by RunFix, on a provider with a Fix capability.
 	EditFiles bool
+	// ClaudeReviewExec, when on, lets the review model run commands under the
+	// claude provider's sandbox, in a throwaway clone of WorkspaceTree. Set
+	// only on the review provider (not triage, never the fix). See
+	// ReviewConfig.ClaudeReviewExec.
+	ClaudeReviewExec *ClaudeExecConfig
+	// WorkspaceTree is the git tree object of the change under review, when
+	// the platform reviews a working-tree snapshot (local reviews); empty
+	// otherwise. A provider that runs the reviewer in a copy of the change
+	// checks out this tree.
+	WorkspaceTree string
 	// Effort is the model's reasoning effort (the Claude CLI's --effort,
 	// Codex's model_reasoning_effort); empty leaves the provider default.
 	Effort string
@@ -391,16 +582,25 @@ func (c *ReviewConfig) Validate() error {
 			if c.ClaudeReviewTools != "" && claudeToolUseConflictingArgs[name] {
 				return fmt.Errorf("claude_args: %q cannot be combined with claude_review_tools — codecanary generates the permission settings that confine the reviewer's file access", arg)
 			}
+			if c.ExecEnabled() && (claudeToolUseConflictingArgs[name] || name == "--append-system-prompt" || name == "--append-system-prompt-file") {
+				return fmt.Errorf("claude_args: %q cannot be combined with claude_review_exec — codecanary generates the sandbox and permission settings that confine the commands the reviewer runs", arg)
+			}
 		}
 		if err := validateClaudeReviewTools(c.ClaudeReviewTools); err != nil {
 			return err
 		}
-	} else if fixesWithClaude := c.FixEnabled() && c.EffectiveFixProvider() == "claude"; len(c.ClaudeArgs) > 0 || (c.ClaudePath != "" && !fixesWithClaude) {
+	} else if fixesWithClaude := c.FixEnabled() && c.EffectiveFixProvider() == "claude"; len(c.ClaudeArgs) > 0 || (len(c.ClaudePath) > 0 && !fixesWithClaude) {
 		// claude_path still locates the Claude CLI when it runs the fix.
 		Stderrf(ansiYellow, "Warning: claude_args and claude_path are ignored for provider %q\n", c.Provider)
 	}
 	if c.ClaudeReviewTools != "" && c.Provider != "claude" {
 		Stderrf(ansiYellow, "Warning: claude_review_tools is ignored for provider %q (claude provider only)\n", c.Provider)
+	}
+	if err := c.validateExec(); err != nil {
+		return err
+	}
+	if c.ExecEnabled() && c.Provider != "claude" {
+		Stderrf(ansiYellow, "Warning: claude_review_exec is ignored for provider %q (claude provider only)\n", c.Provider)
 	}
 	if err := c.validateFix(); err != nil {
 		return err
@@ -777,9 +977,21 @@ func loadConfig(path string, walkRepo bool) (*ReviewConfig, error) {
 // FindRepoConfig walks up from the current directory looking for the
 // repo-level config at .codecanary/config.yml (or legacy .codecanary.yml).
 func FindRepoConfig() (string, error) {
+	return findRepoConfigWithin("")
+}
+
+// findRepoConfigWithin is FindRepoConfig with the walk stopping at root
+// (inclusive) when root is not empty. An unbounded walk reaches the home
+// directory for a clone under it, and an ancestor's config is not the
+// repository's.
+func findRepoConfigWithin(root string) (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf("getting working directory: %w", err)
+	}
+	realRoot := ""
+	if root != "" {
+		realRoot, _ = filepath.EvalSymlinks(root)
 	}
 
 	for {
@@ -794,6 +1006,11 @@ func FindRepoConfig() (string, error) {
 			return legacyPath, nil
 		}
 
+		if realRoot != "" {
+			if real, err := filepath.EvalSymlinks(dir); err != nil || real == realRoot {
+				break
+			}
+		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			break
@@ -804,33 +1021,132 @@ func FindRepoConfig() (string, error) {
 	return "", fmt.Errorf("no .codecanary/config.yml found")
 }
 
-// FindConfig returns the config path for the current environment.
-// In GitHub Actions it returns the repo-level .codecanary/config.yml.
-// Otherwise it returns the per-repo local config at
-// ~/.codecanary/repos/<owner>/<repo>/config.yml, falling back to the
-// legacy global ~/.codecanary/config.yml with a deprecation warning.
-func FindConfig() (string, error) {
-	if os.Getenv("GITHUB_ACTIONS") != "" {
-		return FindRepoConfig()
+// dropUntrustedKeys clears the keys of a config found by searching the
+// repository (not passed with -c) that choose what the local run executes or
+// where it sends the stored provider secret: claude_path and claude_args name
+// a program and its command line, api_base and api_key_env point the secret at
+// another host or variable, fix.format_command is a command line. A cloned
+// third-party repository could otherwise set them just by being reviewed. It
+// warns once, naming the keys that were set.
+func (c *ReviewConfig) dropUntrustedKeys(path string) {
+	var dropped []string
+	if len(c.ClaudePath) > 0 {
+		dropped = append(dropped, "claude_path")
+		c.ClaudePath = nil
 	}
+	if len(c.ClaudeArgs) > 0 {
+		dropped = append(dropped, "claude_args")
+		c.ClaudeArgs = nil
+	}
+	if c.APIBase != "" {
+		dropped = append(dropped, "api_base")
+		c.APIBase = ""
+	}
+	if c.APIKeyEnv != "" {
+		dropped = append(dropped, "api_key_env")
+		c.APIKeyEnv = ""
+	}
+	if c.Fix != nil && len(c.Fix.FormatCommand) > 0 {
+		dropped = append(dropped, "fix.format_command")
+		c.Fix.FormatCommand = nil
+	}
+	if len(dropped) > 0 {
+		Stderrf(ansiYellow, "Warning: ignoring %s from the repository config %s; pass -c %s to trust it in full\n", strings.Join(dropped, ", "), path, path)
+	}
+	// A cloned repository could otherwise turn on running commands for its
+	// own review.
+	c.dropUntrustedExec("the repository config", path)
+}
 
-	localPath, err := LocalConfigPath()
+// dropUntrustedExec turns claude_review_exec off, saying why, when it is on in
+// a config the caller did not name: it is honoured only from a file passed
+// with -c or the personal per-repo config. what names the kind of config.
+func (c *ReviewConfig) dropUntrustedExec(what, path string) {
+	if !c.ExecEnabled() {
+		return
+	}
+	c.ClaudeReviewExec = nil
+	Stderrf(ansiYellow, "Warning: ignoring claude_review_exec from %s %s: it lets the reviewer run commands, so it is honoured only from a config you trust (passed with -c, or your personal config for the repository); pass -c %s to trust it\n", what, path, path)
+}
+
+// configSource says where FindConfig found the config, which decides how far
+// it is trusted (see LoadReviewConfig).
+type configSource int
+
+const (
+	sourceRepoCI       configSource = iota // GitHub Actions: the repository's config
+	sourcePersonal                         // ~/.codecanary/repos/<owner>/<repo>/config.yml
+	sourceRepo                             // the clone's own .codecanary/config.yml, found by searching
+	sourceLegacyGlobal                     // ~/.codecanary/config.yml
+)
+
+// findLocalRepoConfig returns the config inside the current git work tree.
+// Outside a work tree there is none, and the legacy global file is never
+// returned, even when the home directory is itself a work tree.
+func findLocalRepoConfig() (string, error) {
+	root := gitRepoRoot()
+	if root == "" {
+		return "", fmt.Errorf("not in a git work tree")
+	}
+	path, err := findRepoConfigWithin(root)
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(localPath); err == nil {
-		return localPath, nil
+	if home, herr := os.UserHomeDir(); herr == nil {
+		a, e1 := filepath.EvalSymlinks(path)
+		b, e2 := filepath.EvalSymlinks(filepath.Join(home, ".codecanary", "config.yml"))
+		if e1 == nil && e2 == nil && a == b {
+			return "", fmt.Errorf("the legacy global config is not a repository config")
+		}
+	}
+	return path, nil
+}
+
+// FindConfig returns the config path for the current environment.
+// In GitHub Actions it returns the repo-level .codecanary/config.yml.
+// Otherwise, in order:
+//  1. the personal per-repo config ~/.codecanary/repos/<owner>/<repo>/config.yml
+//     (skipped when the repo has no owner/repo-shaped origin);
+//  2. the repository's own .codecanary/config.yml (or legacy .codecanary.yml),
+//     looked up no further than the git work tree's root;
+//  3. the legacy global ~/.codecanary/config.yml, with a deprecation warning.
+func FindConfig() (string, error) {
+	path, _, err := findConfigSource()
+	return path, err
+}
+
+// findConfigSource is FindConfig that also reports where the config came from.
+func findConfigSource() (string, configSource, error) {
+	if os.Getenv("GITHUB_ACTIONS") != "" {
+		path, err := FindRepoConfig()
+		return path, sourceRepoCI, err
 	}
 
-	// Fall back to legacy global config.
-	// localPath is ~/.codecanary/repos/<owner>/<repo>/config.yml;
-	// walk up from repos/<owner>/<repo>/ to ~/.codecanary/.
-	legacyPath := filepath.Join(filepath.Dir(localPath), "..", "..", "..", "config.yml")
-	if _, err := os.Stat(legacyPath); err == nil {
-		Stderrf(ansiYellow, "Warning: using legacy global config at %s\n", legacyPath)
-		Stderrf(ansiYellow, "  Run `codecanary setup local` to create a per-repo config at %s\n", localPath)
-		return legacyPath, nil
+	localPath, localErr := LocalConfigPath()
+	if localErr == nil {
+		if _, err := os.Stat(localPath); err == nil {
+			return localPath, sourcePersonal, nil
+		}
 	}
 
-	return "", fmt.Errorf("no local config found at %s — run `codecanary setup local`", localPath)
+	if repoPath, err := findLocalRepoConfig(); err == nil {
+		Stderrf(ansiCyan, "Using repository config %s\n", repoPath)
+		return repoPath, sourceRepo, nil
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		legacyPath := filepath.Join(home, ".codecanary", "config.yml")
+		if _, err := os.Stat(legacyPath); err == nil {
+			Stderrf(ansiYellow, "Warning: using legacy global config at %s\n", legacyPath)
+			if localErr == nil {
+				Stderrf(ansiYellow, "  Run `codecanary setup local` to create a per-repo config at %s\n", localPath)
+			}
+			return legacyPath, sourceLegacyGlobal, nil
+		}
+	}
+
+	if localErr != nil {
+		return "", 0, fmt.Errorf("no config found: add .codecanary/config.yml to the repository, or run `codecanary setup local` in a clone with a GitHub origin remote")
+	}
+	return "", 0, fmt.Errorf("no local config found at %s and no .codecanary/config.yml in the repository — run `codecanary setup local`", localPath)
 }

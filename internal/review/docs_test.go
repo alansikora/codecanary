@@ -26,7 +26,7 @@ func TestReadProjectDocs_RootOnlyWhenNoPRFiles(t *testing.T) {
 	writeFile(t, root, "CLAUDE.md", "root guidance")
 	writeFile(t, root, "apps/exchange-api/CLAUDE.md", "exchange-api guidance")
 
-	docs := readProjectDocsFrom(root, nil)
+	docs := readProjectDocsFrom(root, nil, false)
 
 	if _, ok := docs["CLAUDE.md"]; !ok {
 		t.Errorf("expected root CLAUDE.md, got: %v", keys(docs))
@@ -49,7 +49,7 @@ func TestReadProjectDocs_LoadsAncestorsOfChangedFiles(t *testing.T) {
 		"apps/exchange-api/test/services/document_update_request_service_test.rb",
 	}
 
-	docs := readProjectDocsFrom(root, prFiles)
+	docs := readProjectDocsFrom(root, prFiles, false)
 
 	want := map[string]bool{
 		"CLAUDE.md": true,
@@ -78,7 +78,7 @@ func TestReadProjectDocs_FallsBackToShallowerCLAUDEmd(t *testing.T) {
 	writeFile(t, root, "apps/CLAUDE.md", "all apps share this")
 	// No apps/exchange-api/CLAUDE.md — discovery should still pick up apps/.
 
-	docs := readProjectDocsFrom(root, []string{"apps/exchange-api/foo.rb"})
+	docs := readProjectDocsFrom(root, []string{"apps/exchange-api/foo.rb"}, false)
 
 	if _, ok := docs[filepath.Join("apps", "CLAUDE.md")]; !ok {
 		t.Errorf("expected apps/CLAUDE.md as ancestor fallback, got: %v", keys(docs))
@@ -98,7 +98,7 @@ func TestReadProjectDocs_SkipsVendoredOrHiddenAncestors(t *testing.T) {
 		"node_modules/foo/index.js",
 	}
 
-	docs := readProjectDocsFrom(root, prFiles)
+	docs := readProjectDocsFrom(root, prFiles, false)
 
 	if len(docs) != 1 {
 		t.Errorf("expected only root CLAUDE.md, got: %v", keys(docs))
@@ -113,7 +113,7 @@ func TestReadProjectDocs_RespectsPerFileCap(t *testing.T) {
 	large := strings.Repeat("x", maxDocBytes*2) // 32 KB, double the cap.
 	writeFile(t, root, "CLAUDE.md", large)
 
-	docs := readProjectDocsFrom(root, nil)
+	docs := readProjectDocsFrom(root, nil, false)
 
 	got := docs["CLAUDE.md"]
 	if len(got) > maxDocBytes+len("\n... (truncated)") {
@@ -134,7 +134,7 @@ func TestReadProjectDocs_RespectsTotalCap(t *testing.T) {
 	writeFile(t, root, "apps/a/CLAUDE.md", content)
 	writeFile(t, root, "apps/a/b/CLAUDE.md", content)
 
-	docs := readProjectDocsFrom(root, []string{"apps/a/b/c.rb"})
+	docs := readProjectDocsFrom(root, []string{"apps/a/b/c.rb"}, false)
 
 	total := 0
 	for _, v := range docs {
@@ -257,7 +257,7 @@ func TestReadClaudeRules_ScopeIn(t *testing.T) {
 	writeFile(t, root, filepath.Join(".claude", "rules", "api.md"),
 		"---\ndescription: API rules\npaths:\n  - \"apps/api/**\"\n---\nUse the auth middleware.\n")
 
-	rules := readClaudeRulesFrom(root, []string{"apps/api/handler.go"})
+	rules := readClaudeRulesFrom(root, []string{"apps/api/handler.go"}, false)
 
 	key := filepath.Join(".claude", "rules", "api.md")
 	content, ok := rules[key]
@@ -274,7 +274,7 @@ func TestReadClaudeRules_ScopeOut(t *testing.T) {
 	writeFile(t, root, filepath.Join(".claude", "rules", "api.md"),
 		"---\npaths:\n  - \"apps/api/**\"\n---\nUse the auth middleware.\n")
 
-	rules := readClaudeRulesFrom(root, []string{"apps/web/page.tsx"})
+	rules := readClaudeRulesFrom(root, []string{"apps/web/page.tsx"}, false)
 	if len(rules) != 0 {
 		t.Errorf("expected no rules for non-matching change, got %v", keys(rules))
 	}
@@ -285,7 +285,7 @@ func TestReadClaudeRules_NoPathsAlwaysIncluded(t *testing.T) {
 	writeFile(t, root, filepath.Join(".claude", "rules", "global.md"),
 		"---\ndescription: global rule\n---\nAlways applies.\n")
 
-	rules := readClaudeRulesFrom(root, []string{"anything/at/all.go"})
+	rules := readClaudeRulesFrom(root, []string{"anything/at/all.go"}, false)
 	if len(rules) != 1 {
 		t.Fatalf("expected 1 rule (no paths => always), got %v", keys(rules))
 	}
@@ -296,7 +296,7 @@ func TestReadClaudeRules_NoFrontmatterAlwaysIncluded(t *testing.T) {
 	writeFile(t, root, filepath.Join(".claude", "rules", "plain.md"),
 		"No frontmatter here, just conventions.\n")
 
-	rules := readClaudeRulesFrom(root, []string{"src/x.go"})
+	rules := readClaudeRulesFrom(root, []string{"src/x.go"}, false)
 	if len(rules) != 1 {
 		t.Fatalf("expected plain rule to always be included, got %v", keys(rules))
 	}
@@ -306,7 +306,7 @@ func TestReadClaudeRules_PerFileTruncation(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, filepath.Join(".claude", "rules", "big.md"), strings.Repeat("x", maxRuleBytes+500))
 
-	rules := readClaudeRulesFrom(root, []string{"src/x.go"})
+	rules := readClaudeRulesFrom(root, []string{"src/x.go"}, false)
 	content := rules[filepath.Join(".claude", "rules", "big.md")]
 	if !strings.HasSuffix(content, "(truncated)") {
 		t.Errorf("expected truncation marker in oversized rule")
@@ -323,7 +323,7 @@ func TestReadClaudeRules_TotalBudget(t *testing.T) {
 		writeFile(t, root, filepath.Join(".claude", "rules", n), chunk)
 	}
 
-	rules := readClaudeRulesFrom(root, []string{"src/x.go"})
+	rules := readClaudeRulesFrom(root, []string{"src/x.go"}, false)
 	total := 0
 	for _, c := range rules {
 		total += len(c)
@@ -365,7 +365,7 @@ func TestReadClaudeRules_RefusesExternalSymlinks(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(root, ".claude", "rules", "leak.md")); err != nil {
 		t.Fatal(err)
 	}
-	rules := readClaudeRulesFrom(root, []string{"a.go"})
+	rules := readClaudeRulesFrom(root, []string{"a.go"}, false)
 	if _, ok := rules[filepath.Join(".claude", "rules", "ok.md")]; !ok {
 		t.Errorf("regular rule should load, got %v", keys(rules))
 	}
@@ -389,7 +389,7 @@ func TestReadClaudeRules_RefusesExternalSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "rules"), filepath.Join(root2, ".claude", "rules")); err != nil {
 		t.Fatal(err)
 	}
-	if got := readClaudeRulesFrom(root2, []string{"a.go"}); len(got) != 0 {
+	if got := readClaudeRulesFrom(root2, []string{"a.go"}, false); len(got) != 0 {
 		t.Errorf("rules under a directory linking out of the repo should not load, got %v", keys(got))
 	}
 }

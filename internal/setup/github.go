@@ -207,7 +207,7 @@ func RunGitHub(canary bool, version string) error {
 	}
 
 	// 10. Explain workflow permissions.
-	fmt.Fprintf(os.Stderr, "\n%s\n\n", GitHubPermissionsGuidance())
+	fmt.Fprintf(os.Stderr, "\n%s\n\n%s\n\n", GitHubPermissionsGuidance(), PublicRepoPolicyGuidance())
 
 	// 11. Generate workflow file.
 	workflowDir := filepath.Join(".github", "workflows")

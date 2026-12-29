@@ -18,13 +18,14 @@ var installSkillCmd = &cobra.Command{
 discover and invoke it. The skill drives a review → triage → fix → push
 feedback loop against a PR and converges to zero findings.
 
-Default destination is ~/.claude/skills/codecanary-fix/SKILL.md, which
-makes the skill available in every Claude Code session regardless of
-working directory. Use --dest for a custom path (e.g. project-local),
+Default destination is $CLAUDE_CONFIG_DIR/skills/codecanary-fix/SKILL.md
+when CLAUDE_CONFIG_DIR is set, else ~/.claude/skills/codecanary-fix/SKILL.md:
+where Claude Code reads user skills, so the skill is available in every
+session regardless of working directory. Use --dest for a custom path (e.g. project-local),
 --print to dump the content to stdout without writing, or --force to
 overwrite an existing file.
 
-If a legacy codecanary-loop skill is present under the default path — left
+If a legacy codecanary-loop skill is present in the same skills directory — left
 over from pre-rename installs — it is removed on a successful install to
 avoid duplicate discovery in Claude Code. Custom --dest installs skip
 this cleanup since the caller is driving placement themselves.
@@ -70,7 +71,7 @@ command after upgrading codecanary to pick up any updates.`,
 		if usingDefaultDest {
 			dest, err = defaultSkillPath()
 			if err != nil {
-				return fmt.Errorf("locating home directory: %w", err)
+				return fmt.Errorf("locating the skills directory: %w", err)
 			}
 		}
 
@@ -106,16 +107,16 @@ command after upgrading codecanary to pick up any updates.`,
 }
 
 // removeLegacyLoopSkill deletes a prior install of the pre-rename
-// codecanary-loop skill at ~/.claude/skills/codecanary-loop/ so users who
-// reinstall after the rename don't end up with both skills competing for
-// the same trigger phrases. Best-effort: logs and continues on any error
-// so a failure here never blocks the primary install.
+// codecanary-loop skill in the user skills directory (userSkillsDir) so
+// users who reinstall after the rename don't end up with both skills
+// competing for the same trigger phrases. Best-effort: logs and continues
+// on any error so a failure here never blocks the primary install.
 func removeLegacyLoopSkill() {
-	home, err := os.UserHomeDir()
+	skillsDir, err := userSkillsDir()
 	if err != nil {
 		return
 	}
-	legacyDir := filepath.Join(home, ".claude", "skills", "codecanary-loop")
+	legacyDir := filepath.Join(skillsDir, "codecanary-loop")
 	legacyFile := filepath.Join(legacyDir, "SKILL.md")
 
 	if _, err := os.Stat(legacyFile); err != nil {
@@ -143,14 +144,30 @@ func removeLegacyLoopSkill() {
 	}
 }
 
-// defaultSkillPath is where `codecanary install-skill` writes the skill
-// when no --dest is given: ~/.claude/skills/codecanary-fix/SKILL.md.
-func defaultSkillPath() (string, error) {
+// userSkillsDir is the directory Claude Code reads user skills from:
+// $CLAUDE_CONFIG_DIR/skills when the variable is set, else ~/.claude/skills.
+// Every look at the installed skill goes through it: the install, the
+// legacy cleanup, the staleness check behind `codecanary mode` and the
+// refresh offer after `codecanary upgrade`.
+func userSkillsDir() (string, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, "skills"), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".claude", "skills", "codecanary-fix", "SKILL.md"), nil
+	return filepath.Join(home, ".claude", "skills"), nil
+}
+
+// defaultSkillPath is where `codecanary install-skill` writes the skill
+// when no --dest is given: codecanary-fix/SKILL.md in userSkillsDir.
+func defaultSkillPath() (string, error) {
+	dir, err := userSkillsDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "codecanary-fix", "SKILL.md"), nil
 }
 
 // skillNeedsUpgrade reports whether the codecanary-fix skill is installed
@@ -226,7 +243,7 @@ func runPostUpgradeSkillCheck() error {
 
 func init() {
 	installSkillCmd.Flags().String("dest", "",
-		"Destination file path (default: ~/.claude/skills/codecanary-fix/SKILL.md)")
+		"Destination file path (default: $CLAUDE_CONFIG_DIR/skills/codecanary-fix/SKILL.md, or ~/.claude/skills/codecanary-fix/SKILL.md when CLAUDE_CONFIG_DIR is unset)")
 	installSkillCmd.Flags().Bool("print", false,
 		"Print the skill content to stdout instead of writing to disk")
 	installSkillCmd.Flags().Bool("force", false,

@@ -8,7 +8,11 @@ The `--config` flag always takes precedence when provided. Otherwise, config res
 
 **GitHub Actions**: uses the repo-level `.codecanary/config.yml` (walks up from the working directory). Legacy `.codecanary.yml` at repo root is also supported with a deprecation warning.
 
-**Local CLI**: uses `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`). Falls back to the legacy global `~/.codecanary/config.yml` with a deprecation warning. The repo-level `.codecanary/config.yml` is not used locally — it's for CI only.
+**Local CLI**: looks, in order, for (1) the personal per-repo config `~/.codecanary/repos/<owner>/<repo>/config.yml` (created by `codecanary setup local`; skipped when `origin` is not an `owner/repo` remote), (2) the repository's own `.codecanary/config.yml` (a line on stderr names it; the search stops at the root of the git work tree, so a config in a parent directory, or the legacy global file when the clone is under your home directory, is never taken for it, and outside a git repository there is no repository config), (3) the legacy global `~/.codecanary/config.yml`, with a deprecation warning. A local review needs no GitHub remote and never runs `gh`; `-c` overrides the search.
+
+**Trust.** A repository config that was found by searching, as in (2), comes from whoever wrote the repository, so a local review does not honour the keys that choose what runs or where your stored provider secret goes: `claude_path`, `claude_args` (the program and its command line), `api_base`, `api_key_env` (they could send the secret to another host or variable) and `fix.format_command` (a command line). They are cleared and one warning on stderr names those that were set. Pass the file with `-c <path>` to trust it in full. The personal per-repo config, the legacy global config, `-c` and GitHub Actions (which reads the base branch's config) are not restricted. `claude_review_exec` is stricter: it is honoured only on a local review, from `-c` or the personal per-repo config (not the legacy global config, and not a repository config found in CI), and never under `--post`, in GitHub Actions or in the fix job (see [Running commands in a local review](#running-commands-in-a-local-review)).
+
+**Local review state**: `codecanary review` (without `--post`) remembers its findings between runs in `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json`. To keep it elsewhere (a throwaway clone, a temporary `HOME`), pass `--state-dir <dir>` or set `CODECANARY_STATE_DIR`; the flag wins over the variable. The file is then `<dir>/<branch>.json` (slashes in the branch become dashes), the directory is created `0700`, files are `0600`, and a relative path resolves against the working directory at startup. `codecanary signoff` accepts the same flag and variable. `--state-dir` is ignored with a warning under `--post`. The variable is passed through to the reviewer subprocess like any `CODECANARY_*` variable; it holds only a path.
 
 ## Full config reference
 
@@ -27,11 +31,17 @@ api_base: https://...           # override base URL (openai provider only)
 claude_args: []                 # extra args passed to the Claude CLI (claude provider only)
 # claude_args:
 #   - "--mcp-config=/path/to/mcp.json"
-claude_path: claude             # path to the Claude CLI binary (default: "claude")
+claude_path: claude             # the Claude CLI (default: "claude"), or a list: a program and the
+                                # arguments placed before codecanary's, e.g. [my-launcher, work-profile]
 claude_review_tools: ""         # opt-in tool allowlist for the review call (claude provider only)
                                 # e.g. "Read,Grep,Glob" — lets the reviewer verify hypotheses
                                 # before emitting findings. Empty = no tools (single-shot).
                                 # Allowed tools: Read, Grep, Glob (confined to the repo root).
+claude_review_exec:             # off by default; local reviews only, from a trusted config
+  enabled: false                # true: the reviewer also gets Bash, inside Claude Code's sandbox,
+                                # in a throwaway clone (see "Running commands in a local review")
+  allowed_domains: []           # extra hosts commands may reach, on top of the package registries;
+                                # 127.0.0.1:<port> opens that one port on this machine
 
 review_on: push                 # push (default): review every push; ready: review when the PR
                                 # opens, reopens or turns ready, and skip pushes (see "Reviewing once, at ready")
@@ -44,6 +54,8 @@ max_file_size: 102400           # per-file content limit in bytes (default 100KB
 max_total_size: 512000          # total file content limit in bytes (default 500KB)
                                 # files over either limit are reviewed from their diff only
 max_diff_size: 307200           # diff limit in bytes; the largest file diffs are trimmed past it (default 300KB)
+                                # a local review splits a larger change into passes instead
+                                # (see "Large changes in a local review")
 
 status_context: CodeCanary / review  # name of the review's commit status (see "Commit status")
 
@@ -176,6 +188,15 @@ Use `claude_path` to point to a non-default binary (e.g. a beta release):
 claude_path: /usr/local/bin/claude-beta
 ```
 
+A string is one path and is never split on spaces, so a path that contains spaces needs no quoting beyond YAML's. To run the CLI through a launcher (one that picks an account or a profile, say), give a list instead: the first element is the program, and the rest are arguments placed before everything codecanary passes. `claude_args` still come last.
+
+```yaml
+claude_path: [my-launcher, work-profile]
+# runs: my-launcher work-profile --print --output-format stream-json ... --model sonnet ...
+```
+
+The program is looked up as the string form is: a bare name (no `/`) on `PATH`, a relative path made absolute when the CLI runs from the repository root; the arguments after it are passed as written. An empty list, or an empty element, is a config error (`claude_path is an empty list; ...`, `claude_path[1] is empty`). Both forms are dropped from a repository config found by searching (see **Trust** above). `--claude-path` on the command line takes one path, like the string form.
+
 #### Reviewer tool use
 
 By default the Claude CLI is invoked with `--tools ""` so the review is a single-shot prompt-in/text-out call: the reviewer sees the diff and the file contents codecanary puts in the prompt, nothing else. That makes it guess when a claim depends on code outside the diff — "this helper is not defined" when it lives in another file of the same package. Set `claude_review_tools` to let the *review* model look before it flags:
@@ -200,7 +221,7 @@ In GitHub Actions the review runs on `pull_request_target` with the PR head chec
 | Layer | What it does | Source |
 | --- | --- | --- |
 | Tool allowlist | `--tools Read,Grep,Glob` (or a subset). No shell, edit, network or MCP-approval tools. | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
-| Working directory | The CLI runs from the repository root (`git rev-parse --show-toplevel`); no `--add-dir`. If there is no repo root, tools are turned off. A relative `claude_path` (e.g. `./bin/claude`) is made absolute first; relative paths inside `claude_args` resolve from the repository root. | [Working directories](https://code.claude.com/docs/en/permissions#working-directories) |
+| Working directory | The CLI runs from the repository root (`git rev-parse --show-toplevel`); no `--add-dir`. If there is no repo root, tools are turned off. A relative `claude_path` (e.g. `./bin/claude`, or the first element of the list form) is made absolute first; relative paths inside `claude_args` resolve from the repository root. | [Working directories](https://code.claude.com/docs/en/permissions#working-directories) |
 | `--restricted` | Confines the built-in file tools to the working directories, loads only managed settings and `--settings`, refuses `bypassPermissions`. Requires Claude Code v2.1.248+; older CLIs reject the flag and the review fails rather than running unconfined. | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
 | `--permission-mode dontAsk` | Anything that would prompt (such as a read outside the working directory) is denied. Pinned because a `-p` run's built-in default can be auto mode, which reads outside the working directory without prompting. | [Permission modes](https://code.claude.com/docs/en/permission-modes#which-mode-a-session-starts-in) |
 | `blockReadsOutsideWorkingDirectories: true` | File tools refuse reads outside the working directories in every permission mode. | [Settings reference](https://code.claude.com/docs/en/settings-reference) |
@@ -217,6 +238,99 @@ What this does **not** cover:
 - **Prompt injection can still bias the review** (e.g. talk the reviewer out of a real finding). Tool use doesn't create that risk, but it gives an injected prompt more to work with.
 
 If you review fork PRs from untrusted contributors and these residual risks matter to you, leave `claude_review_tools` unset.
+
+#### Running commands in a local review
+
+`claude_review_exec` lets the reviewer of a **local** review run commands, so it can prove a finding by running the product: a test, a short script. It is off by default, and it is for repositories whose authors you trust.
+
+```yaml
+# ~/.codecanary/repos/<owner>/<repo>/config.yml, or a file you pass with -c
+provider: claude
+review_model: sonnet
+triage_model: haiku
+claude_review_exec:
+  enabled: true
+  allowed_domains:              # optional: extends the built-in registry list
+    - registry.example.com      # a host, or *.example.com for its subdomains
+    - 127.0.0.1:8080            # one port on this machine (see "A product running on this machine")
+```
+
+```sh
+codecanary review -c ~/codecanary-exec.yml
+```
+
+Before its first call, a review with it on prints this to stderr, once:
+
+```
+Note: claude_review_exec is on — the reviewer can run commands from the code under review, inside Claude Code's sandbox; they can read files that are not on the hidden list and reach the allowed package registries. Use it only for code whose authors you trust (docs/configuration.md, "What stays open").
+```
+
+When `claude_path` (or `--claude-path`) names a program other than `claude` and `CLAUDE_CONFIG_DIR` is not set in codecanary's own environment, a second line follows. codecanary hides the Claude config directory it can see (`$CLAUDE_CONFIG_DIR`, else `~/.claude`); a launcher that selects a different one (by setting `CLAUDE_CONFIG_DIR` for the CLI it starts) leaves that directory readable by commands. Set `CLAUDE_CONFIG_DIR` before running codecanary to have the right one hidden.
+
+```
+Note: claude_path or --claude-path is set and CLAUDE_CONFIG_DIR is not, so CodeCanary hides <home>/.claude from commands as the Claude config directory; if the program it runs selects a different one, that directory is not hidden.
+```
+
+With it on, the review model's tools are `Read,Grep,Glob,Bash` (whatever `claude_review_tools` says), and a line in its system prompt says what commands are for and where they run. The triage model stays tool-less and the fix model never gets `Bash`.
+
+**Where it is honoured.** Only on a local review (`codecanary review` without `--post`), and only from a config you trust: one passed with `-c`, or your personal per-repo config. From a repository's own `.codecanary/config.yml` found by searching (locally or in CI), and from the legacy global `~/.codecanary/config.yml` (one file for every repository, so it cannot say whose code you trust to run), it is dropped with a warning that says why and how to trust the file:
+
+```
+Warning: ignoring claude_review_exec from the repository config <path>: it lets the reviewer run commands, so it is honoured only from a config you trust (passed with -c, or your personal config for the repository); pass -c <path> to trust it
+```
+
+Under `--post` and in the GitHub Action (`Warning: claude_review_exec ignored — a review posted to GitHub (--post or the GitHub Action) never runs commands; it is for local reviews only.`) and in the fix job (`... — the fix job never runs commands; ...`) it is always dropped, whatever the config or its source. There the code under review is a pull request's, possibly a fork's, and the run holds the provider secret and a GitHub token: running that code is exactly what the [fork guards](#fork-pull-requests) exist to prevent.
+
+**How a run is confined.** Every review call gets a fresh throwaway clone of the tree under review (the working-tree snapshot, uncommitted and untracked files included): `git clone --no-hardlinks --no-checkout` of the repository into a temporary directory, the snapshot checked out detached, the `origin` remote removed, no hooks run. Its `.git` is its own. The clone and the scratch directory around it are removed when the call ends, also when it fails. Your checkout, index and refs are not touched; the snapshot's commit object is written to your repository's object store without a ref (git gc collects it). The CLI then runs in the clone with everything [reviewer tool use](#security-model) applies (`--restricted`, `--permission-mode dontAsk`, `--setting-sources user`, `--strict-mcp-config`, hooks off, the filtered environment), and with Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) settings generated for the call and passed in `--settings`:
+
+| Setting | Value | Effect |
+| --- | --- | --- |
+| `sandbox.enabled`, `failIfUnavailable` | `true` | Commands run only inside the sandbox; where it can't start, the CLI refuses to start or refuses the command. |
+| `allowUnsandboxedCommands` | `false` | A request to run a command outside the sandbox is ignored. No `excludedCommands` (they would run unsandboxed). |
+| `autoAllowBashIfSandboxed`, `permissions.allow: ["Bash"]` | `true` | Sandboxed commands run without a prompt (nobody answers one in a review). |
+| `filesystem.allowWrite` | the clone, the scratch `TMPDIR` | Writes anywhere else are refused (`Operation not permitted`). `TMPDIR`, `GOPATH`, `GOCACHE`, `GOMODCACHE`, `npm_config_cache` and `PIP_CACHE_DIR` point into the scratch directory. |
+| `filesystem.denyRead` and `Read(...)` deny rules | your own checkout (the clone has the tree; the checkout also holds what the snapshot leaves out, such as ignored `.env` files); `~/.ssh`, `~/.aws`, `~/.azure`, `~/.gnupg`, `~/.config`, `~/.docker`, `~/.kube`, `~/.gem`, `~/.codecanary`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.pgpass`, `~/.vault-token`, `~/.git-credentials`, `~/.bash_history`, `~/.zsh_history`, the Claude config directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`) and `~/.claude.json`, `~/.cargo/credentials(.toml)`, `~/.gradle/gradle.properties`, `~/.m2/settings.xml`, and under `~/Library`: `Keychains`, `Application Support`, `Cookies`, `Safari`, `Mail`, `Messages` (absolute paths, also through a symlinked home) | Hidden from commands and from the file tools. Tools that keep their login there (`gh`, `op`, `gcloud`) fail. |
+| `network.allowedDomains`, `strictAllowlist: true` | `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `rubygems.org`, plus `allowed_domains` | Every other host is refused (`CONNECT tunnel failed, response 403`). |
+| `credentials.envVars` (deny) | every credential-looking variable in the CLI's environment, plus `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, `CODECANARY_GITHUB_TOKEN`, `CODECANARY_PROVIDER_SECRET` | Removed from the environment commands start with. Other credential-looking variables are dropped from the CLI's environment outright. |
+| `permissions.deny` | `Bash(gh *)`, `Bash(op *)`, `Bash(git push *)`, `Bash(curl *)`, `Bash(wget *)`, `Bash(ssh *)`, `Bash(scp *)`, `Bash(security *)` | A tripwire, not the wall: a prefix rule doesn't match the same program run by path or inside `sh -c`. The sandbox is what stops them. |
+
+Two of the reviewer-tool deny rules are left out with execution on, because Read deny rules bind sandboxed commands too and commands can't run without these paths: the system directories (`/dev`, `/proc`, `/sys`, `/etc`: TLS and git need them) and `.git` (git in the clone needs it; it is the throwaway copy, with no remote and no credentials). The file tools still can't read outside the clone. `~/.gitconfig` stays hidden, so git in the clone runs without your global config.
+
+**A product running on this machine.** To let the reviewer call something you started before the review, add its address with its port to `allowed_domains`: `127.0.0.1:8080` opens that port and no other. The port is required (1 to 65535), and `127.0.0.1` is the only spelling taken. Without a port the sandbox would open every local port, databases and a browser's debugging port included, so `127.0.0.1` alone is refused, and so are `localhost`, `0.0.0.0`, `[::1]`, any other IP address, names ending in `.localhost`, `.local`, `.localdomain` or `.docker.internal`, and a port on any other host. codecanary never sets `sandbox.network.allowLocalBinding`, which on macOS opens every local port as well.
+
+Commands reach the address only through the sandbox's proxy. The sandbox lists `127.0.0.1` in `NO_PROXY`, so a client that obeys it connects directly and is refused; the variable has to be emptied for the command. The reviewer's system prompt says so, with the configured addresses and a command that works:
+
+```sh
+NO_PROXY= no_proxy= python3 -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8080/').read().decode())"
+```
+
+Node's `fetch` needs `NODE_USE_ENV_PROXY=1` as well, and `curl` and `wget` are on the deny list. Commands can't listen on a port, so the reviewer can't start the product itself: start it before the review, from the code under review, listening on `127.0.0.1`. Give it no real credentials or data (see [What stays open](#what-stays-open)).
+
+**Platforms.** The sandbox runs on macOS with nothing to install, and on Linux and WSL2 with `bubblewrap` and `socat` installed ([setup](https://code.claude.com/docs/en/sandbox-setup)); on Ubuntu, AppArmor can stop bubblewrap. Where it can't be had, the review fails, and nothing runs unconfined:
+
+```
+claude_review_exec: Claude Code's command sandbox is unavailable here, so the review stopped; no command ran outside the sandbox. It runs on macOS, and on Linux and WSL2 with bubblewrap and socat installed (https://code.claude.com/docs/en/sandbox-troubleshooting). Turn claude_review_exec off to review without running commands.
+claude said: <the CLI's reason>
+```
+
+On Linux, per Claude Code's docs, a missing bubblewrap or socat stops the CLI at startup (not tested here). On macOS the sandbox can also fail only when a command starts (for example when codecanary itself runs inside another sandbox); the review then stops at the first command.
+
+`claude_args` that would widen or replace the generated settings (`--add-dir`, `--allowedTools`, `--settings`, `--permission-mode`, `--permission-prompt-tool`, `--dangerously-skip-permissions`), and `--append-system-prompt(-file)`, which carries the note about commands, are rejected with `claude_review_exec` on. It is ignored, with a warning, for providers other than `claude`.
+
+##### What stays open
+
+Turning `claude_review_exec` on accepts these. They are not bugs to be fixed later; they come with running code.
+
+- **The macOS Keychain is a service, not a file.** Hiding `~/Library/Keychains` hides the files, but a process inside the sandbox can still ask the Keychain service for items, and denying the `security` command by name doesn't close that (a script can run it by path). Probe, from inside the sandbox, asking for an item that does not exist (`security find-generic-password -s codecanary-nonexistent-<random>`), by name and as `/usr/bin/security`: both exited 44 with `security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.`, so the Keychain service answered from inside the sandbox (macOS, Darwin arm64, Claude Code 2.1.299). Whether it hands over an item that exists depends on that item's access control list and on macOS prompting you; codecanary does not test that with real items.
+- **Reads are a denylist, not an allowlist.** Commands can read whatever is not hidden above: other folders in your home, other checkouts, the rest of `~/Library`, and credential files of tools that are not on the list. Anything they can read they can try to send to an allowed registry. If a tool you use keeps a secret somewhere else, do not turn this on, or move the secret.
+- **A package registry is also a way out.** Commands can reach the allowed registries, and anything that can reach a registry can send data to it, the tree under review included (publishing a package, or encoding it in requests). Keep `allowed_domains` short.
+- **A local port in `allowed_domains` is open to whatever the reviewer is talked into.** Text in the change can steer it into sending any request to what answers there, with every right that product gives an unauthenticated local caller, and using what it answers. The product runs outside the sandbox: if it can read files, run commands or call other services on request, so can the reviewer through it. Run one that holds no real credentials and no real data, and stop it after the review. The entry names a port, not a program, so whatever listens there during the review is what is opened.
+- **A host name is not checked for where it points.** The sandbox refuses a name in `allowed_domains` that resolves to a loopback address (`blocked: resolved to a loopback address`, macOS, Claude Code 2.1.356). A name that resolves to your computer's address on the network was not tested, so don't add one.
+- **Code installed from a registry runs at install time**, inside the sandbox, with what the sandbox allows: the clone, the scratch directory, the registries.
+- **A change under review can make the review slow or expensive.** It decides what the commands do: a test that loops, a build that downloads a lot. `timeout_minutes` and `max_budget_usd` still bound each call.
+- **Prompt injection now reaches "run something".** Text in the change can steer the reviewer into running commands of its choosing, bounded by the sandbox: no writes outside the clone, no hidden credential files, no network beyond the allowlist (a local port you put there included).
+- **The Linux and macOS sandboxes differ** (Seatbelt on macOS, bubblewrap on Linux; for instance wildcards in path lists and the reading of locations created after a command starts behave differently), so the guarantee is not the same on both. Tested: macOS (Darwin arm64, Claude Code 2.1.299), with `scripts/e2e-local-exec.sh` and the real-sandbox tests. Not tested: Linux and WSL2.
+- **It is for repositories whose authors are trusted.** Whoever writes the code you review chooses what runs on your machine, confined only by the sandbox and by what is listed above as open. That is why the GitHub Action, `--post` and the fix job never run commands: there the author is anyone who can open a pull request, and the run holds the repository's secrets.
 
 ## Fixing findings in CI
 
@@ -377,7 +491,7 @@ Add `review.local.yml` to your `.gitignore` so it is not committed:
 
 ## Project docs auto-discovery
 
-CodeCanary automatically reads `CLAUDE.md` files from the repo root and every ancestor directory of a changed file (so monorepo per-package docs load when a PR touches that package). These are injected into the review prompt as additional context. Per-file cap is 16KB, total cap is 48KB, across up to 10 files.
+CodeCanary automatically reads `CLAUDE.md` files from the repo root and every ancestor directory of a changed file (so monorepo per-package docs load when a PR touches that package). These are injected into the review prompt as additional context. Per-file cap is 16KB, total cap is 48KB, across up to 10 files. In a local review (`codecanary review` without `--post`), `@path` imports are followed too, so a `CLAUDE.md` that only says `@AGENTS.md` loads `AGENTS.md`: paths are relative to the importing file, up to 5 levels deep, ignored inside code blocks and inline code, and only existing files inside the repository count (anything else, such as `@username` or `@~/x`, stays as text). The caps apply to the expanded text. Reviews on pull requests read each file as written and do not follow imports.
 
 ## Path-scoped rules (`.claude/rules/*.md`)
 
@@ -419,7 +533,8 @@ The workflow runs on `pull_request_target`, so a PR from a fork is reviewed with
 | Git credentials | On fork PRs the checkout doesn't persist the token in `.git/config` (`persist-credentials` is false for forks). |
 | The CodeCanary app token | A review's token has `contents: read`, so nothing the review does can push to the fork or the base repository ([what the app token can do](#what-the-app-token-can-do)). |
 | Reviewer tools | Off unless the base branch's config enables `claude_review_tools`. A fork can't turn them on. |
-| Symbolic links | A PR file that is a symlink is reviewed from its diff only; its target is never read. Project docs and `.claude/rules` files are never read through a symlink that leaves the repository or points into `.git` (`readRepoFile`); such a file is skipped with a log line. Links inside the repository, like `CLAUDE.md -> AGENTS.md`, still load as project docs. Otherwise a fork could commit `notes.md -> /proc/self/environ` and get the process environment, provider secret included, into the prompt. The workflow also removes `.codecanary` / `.claude` symlinks before pinning config, so pinning can't write or delete outside the checkout. |
+| Running commands | Never: `claude_review_exec` is dropped in GitHub mode whatever the config says ([running commands in a local review](#running-commands-in-a-local-review)). |
+| Symbolic links | A PR file that is a symlink is reviewed from its diff only; its target is never read. Project docs, `.claude/rules` files and changed files are never read through a symlink that leaves the repository or points into `.git` (`readRepoFile`): such a doc or rule is skipped with a log line, and such a changed file is reviewed from its diff only. Links inside the repository, like `CLAUDE.md -> AGENTS.md`, still load as project docs. Otherwise a fork could commit `notes.md -> /proc/self/environ` and get the process environment, provider secret included, into the prompt. The workflow also removes `.codecanary` / `.claude` symlinks before pinning config, so pinning can't write or delete outside the checkout. |
 
 What a fork can still do is put text in its diff or PR body that tries to steer the review, for example to hide a problem or raise a false one. Without tools or project settings, the reviewer can't read secrets or run anything, so the most a fork can do is shape the review's text.
 
@@ -456,7 +571,7 @@ tiers:
 default_tier: "tier:high"
 ```
 
-A PR with exactly one configured tier label gets that tier. A PR with none, or with more than one, gets `default_tier` — it is never skipped for lacking a label. `review: false` skips the review: the head gets `success` "skipped: tier low" and no comments. `review_model` replaces `review_model` for that tier (validated like it); `triage_model` is shared. A local review has no labels, so it uses `default_tier`. Every posted review ends with a line naming the tier, the model, and the tokens and cost of the run.
+A PR with exactly one configured tier label gets that tier. A PR with none, or with more than one, gets `default_tier` — it is never skipped for lacking a label. `review: false` skips the review: the head gets `success` "skipped: tier low" and no comments. `review_model` replaces `review_model` for that tier (validated like it); `triage_model` is shared. A local review has no labels, so it uses `default_tier` unless `codecanary review --tier <name>` names one: the name must be a configured tier (the error lists them, and says so when the config has none), and the tier then applies as on a PR (`review: false` skips with exit 0, `review_model` and `context_files` apply). `--tier` with `--post` is an error: there the tier comes from the PR's labels. Every posted review ends with a line naming the tier, the model, and the tokens and cost of the run.
 
 Label changes (workflow template v5 triggers on `labeled` and `unlabeled`) start a review only when the head has not been reviewed yet — for example a PR moved from `tier:low` to `tier:medium`. On a reviewed head the new tier applies from the next push. A label that is not a tier still starts the workflow job, which exits without a model call.
 
@@ -506,7 +621,7 @@ With `intent.enabled: true`, the PR body's `## Intent` section is the specificat
 
 Every `intent-*` finding is forced to at least `warning`, whatever the model returned, and records the intent it was raised against. When an `intent-*` thread is re-checked, the triage model also sees the intent as it reads now, so correcting the PR body can settle it like a code fix does. A thread whose intent changed since it was raised is re-checked on the next push or reply even when no code near it changed (an edit of the body alone, on a head that was already reviewed, starts no run). The tier comes from labels and the status from the findings, both computed by CodeCanary, so text in the body cannot set them directly; what it can try is to steer the model, which the prompt guards against and reports as `intent-injection`.
 
-A PR whose body has no `## Intent` section, or an empty one, is not reviewed: it gets one blocking note and a `failure` status. When the body is fixed, the `edited` event (template v5) starts the review. Local reviews have no PR body and skip intent review.
+A PR whose body has no `## Intent` section, or an empty one, is not reviewed: it gets one blocking note and a `failure` status. When the body is fixed, the `edited` event (template v5) starts the review. A local review has no PR body, so it skips intent review unless the caller passes the intent: `codecanary review --intent-file <path>` (`-` reads stdin). The file plays the PR body's role: its `## Intent` and `## Testing` sections (the configured headings) are read, a file with neither heading is wholly the intent, and the text is escaped and framed as untrusted data exactly like a body. An empty intent (or a file with headings but no intent section) stops the run with a "not reviewed" message and a non-zero exit. `--intent-file` while `intent.enabled` is off is an error, so a gate never believes an intent was checked when it was not; with `--post` it is an error too. Intent findings keep the hash of the intent they were raised against in the local state, so a changed intent file re-checks them on the next round.
 
 ## Context files
 
@@ -538,3 +653,89 @@ Resolving a review thread is the one thing a review does that this token cannot:
 
 This needs the action from the release after v0.8.0. Workflows pinned to v0.8.0 or older send no mode, and the token service still gives them the full installation token, as before.
 
+## Large changes in a local review
+
+A pull request review (`--post`, the GitHub Action) sends one prompt. When the change is larger than the limits, the diff is trimmed to `max_diff_size` (the largest file diffs first) and files whose contents do not fit `max_file_size` / `max_total_size` are reviewed from their diff only; the review lists those files in its coverage note.
+
+A local review (`codecanary review` without `--post`) does not trim to fit. When the change's diff is over `max_diff_size` or its files' contents are over `max_total_size`, it is reviewed in several passes: the files, in path order, are packed into groups whose diff and contents each fit, each group is reviewed with the same prompt (docs, rules, intent) plus a note naming the change's other files, and the findings are merged. stderr shows `Review pass N of M` per pass, and the cost is the sum of the passes. `--dry-run` prints every pass prompt, separated by a `---` line.
+
+Why a changed file may not be read whole, and whether that makes the review partial (exit 1). The rule: a file is partial when a larger limit or a re-run would read it; what policy keeps out is not.
+
+| Reason | When | Partial |
+|---|---|---|
+| `diff_truncated` | one file's diff alone is over `max_diff_size`: it is reviewed alone, with its diff trimmed | yes |
+| `contents_too_large` | a file's contents are over `max_file_size` (or alone over `max_total_size`): reviewed from its diff only | yes |
+| `pass_failed` | its pass failed, or was skipped because `max_budget_usd` was spent | yes |
+| `answer_truncated` | the model's answer for its pass (or the one review call) hit the output limit and could not be parsed whole: the findings salvaged from it are kept, the rest are lost | yes |
+| `unreadable_link` | its path goes through a symlinked directory that leaves the repository or enters `.git`: its contents are never read, its diff is reviewed | no |
+| `ignored` | matches an `ignore` pattern: not reviewed | no |
+| `binary` | a binary file: not reviewed | no |
+
+A file that is itself a symlink is not listed: its diff, the link target, is all there is to it, so it is read whole. In the JSON `coverage`, `unreadable_link` files and symlinks are under `diff_only`, ignored and binary files under `excluded`, as in a PR review.
+
+Exit codes of a local review:
+
+| Exit | Meaning |
+|---|---|
+| 0 | review finished and every file was read whole (or `--allow-partial` was given) |
+| 1 | the review finished but was partial: stderr names each unread file and its reason (`Partial review — not read in full: …`); the result is printed and the local state saved first |
+| 1 | `--fail-on` threshold hit; when the review is also partial, both messages are printed |
+| 1 | the run failed (config, provider, git): nothing was reviewed |
+
+`--allow-partial` keeps exit 0 for a partial review; the partial line is still printed. It applies to local reviews only: with `--post` it is ignored with a warning.
+
+This is a change for existing local users: a local review of a change that used to be trimmed silently now runs several passes, and if a single file still cannot be read whole it exits 1. Pass `--allow-partial` to keep the old exit code.
+
+A file left `pass_failed` or `diff_truncated` is kept in the local state and reviewed again in full by the next round, even when it did not change; the round is complete only when every such file has been read whole.
+
+## Approving a tree for a pre-push gate
+
+A local review records an approval of the git tree it reviewed (the working tree as `git add -A && git commit` would record it) when all of these hold: every changed file was read whole, no new or still-open finding blocks (`warning` or above, the commit-status rule), the working tree did not change while the review ran, and it was not a dry run. A partial review never approves, `--allow-partial` or not. A later review of the same tree that does not approve removes the record.
+
+```sh
+codecanary review --base main --tier tier:high --intent-file intent.md -o json > review.json
+codecanary approved                      # exit 0: HEAD's tree is approved; prints the record
+codecanary approved --merge-base main    # ...and its review was against main's current tip as merge-base
+```
+
+`codecanary review -o json` (local) adds to the result: `tree` (the tree reviewed), `merge_base`, `base_branch`, `complete`, `unread` (`[{path, reason, partial}]`; ignored and binary files have `partial: false`; absent when every file was read), `approved`, and every finding with `id`, `severity` and a `fix_ref` unique on the branch. New findings are in `findings`, earlier ones still open in `still_open`.
+
+`codecanary approved [<tree-ish>]` exits 0 when approved (the record is printed as JSON), 1 when not, 2 when it cannot tell. It reads `--state-dir` / `CODECANARY_STATE_DIR` like `review`, runs git only, and works in a clone with no remote. Records live in `<state dir>/approvals/<tree>.json`.
+
+The record is a file on this machine: it shows a review ran here against that tree, to anyone who trusts this machine's user account. It is not a signature.
+
+A local review now exits 1, after printing its result and saving its state, when the working tree changed while it ran: its findings are about a tree that is no longer checked out.
+
+## Refusing a finding locally
+
+On a pull request you refuse a finding by replying on its thread. A local review has no threads, so:
+
+```sh
+codecanary refuse local-3 --reason "The ledger stores debits as negative sums, so Add subtracts on purpose."
+codecanary refuse wrong-operator --reason-file reason.md     # the id works when one open finding has it
+echo "..." | codecanary refuse local-3 --reason-file -
+codecanary review --base main -o json                       # the next round judges the reason
+```
+
+`<finding>` is the `fix_ref` shown in the review output (`local-N`), or the finding's `id` when exactly one open finding has it; otherwise the command fails and lists the open findings. Exactly one of `--reason` / `--reason-file` is required, and the reason must not be empty. `--state-dir` and `--branch` (default: the current branch) pick the state. A new refusal replaces the previous one. `refuse` writes the local state only: no model, no network, no `gh`.
+
+The next local review judges the reason as triage judges a reply on a pull request (the same prompt):
+
+- **accepted** (acknowledged or rebutted) — the finding is closed: not open, not blocking, listed under `refusals_accepted` with the reviewer's one-sentence rationale, kept in the state, and listed in any approval record as waived.
+- **held** (rejected, or a bare "won't fix" with no reason to judge; a reason is at most 4000 bytes) — the finding stays open and blocking; `refusals.<fix_ref>` carries `verdict: "held"` and the reviewer's reason. Fix the code, or refuse again with a better reason; the same refusal is not judged twice.
+- **fixed anyway** — a code change resolves it as usual.
+
+A round with nothing new but a refusal judges the refusal and finishes normally (no review call). Locally `resolve_accepted_replies` is always on: only refusals are replies there.
+
+
+## Upgrades, the update check and the skill
+
+`codecanary upgrade` reads the release from the GitHub API, which allows 60 anonymous requests an hour per IP. When `CODECANARY_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` is set (the first one set, in that order, as `install.sh` reads them), it is sent as a bearer token to `api.github.com` only: never to another host, and not on a redirect away from it. The release archive and `checksums.txt` are downloaded without it. When the limit is spent, `upgrade` says so:
+
+```
+upgrade failed: fetching release: GitHub API rate limit exhausted for anonymous requests from this IP (60 an hour); it resets at 20:14. Setting GH_TOKEN avoids it, for example: GH_TOKEN=$(gh auth token) codecanary upgrade
+```
+
+Outside CI, other commands (except `upgrade`, `approved` and `refuse`) check for a newer release in the background and print a notice on stderr; `codecanary mode` reports it as `update_available`. The answer is cached for 24 hours in `~/.codecanary/version-check.json`. When the cache is older, a command starts one request in the background, with the same token when one is set; the attempt is recorded first, so another starts only an hour later even when the command exits before the answer arrives or the API refuses it.
+
+`codecanary install-skill` writes the `codecanary-fix` skill where Claude Code reads user skills: `$CLAUDE_CONFIG_DIR/skills/codecanary-fix/SKILL.md` when `CLAUDE_CONFIG_DIR` is set and not empty, else `~/.claude/skills/codecanary-fix/SKILL.md`. The removal of the legacy `codecanary-loop` skill, the `skill.stale` check of `codecanary mode` and the refresh offered after `codecanary upgrade` look in the same place. `--dest` writes elsewhere, and a copy there is not checked.

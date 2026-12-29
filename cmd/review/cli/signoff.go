@@ -29,6 +29,7 @@ Combine with a required 'CodeCanary / review' check in branch protection to
 block merges until a clean local review exists for the tip commit.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		force, _ := cmd.Flags().GetBool("force")
+		stateDir, _ := cmd.Flags().GetString("state-dir")
 
 		slug, err := review.RepoSlug()
 		if err != nil {
@@ -43,7 +44,11 @@ block merges until a clean local review exists for the tip commit.`,
 			return err
 		}
 
-		state, err := review.LoadLocalState(branch)
+		store, err := review.NewStateStore(stateDir)
+		if err != nil {
+			return err
+		}
+		state, err := store.Load(branch)
 		if err != nil {
 			return fmt.Errorf("loading local state: %w", err)
 		}
@@ -86,5 +91,6 @@ block merges until a clean local review exists for the tip commit.`,
 func init() {
 	signoffCmd.Flags().Bool("force", false,
 		"Sign off even if HEAD doesn't match the reviewed SHA or the tree is dirty")
+	signoffCmd.Flags().String("state-dir", "", stateDirUsage)
 	rootCmd.AddCommand(signoffCmd)
 }

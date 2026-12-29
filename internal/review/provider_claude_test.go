@@ -5,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/alansikora/codecanary/internal/credentials"
+	"gopkg.in/yaml.v3"
 )
 
 // argValue returns the value following the named flag, or "" if missing.
@@ -271,5 +273,164 @@ func TestAbsIfRelativePath(t *testing.T) {
 		if got := absIfRelativePath(p); got != p {
 			t.Errorf("absIfRelativePath(%q) = %q, want unchanged", p, got)
 		}
+	}
+}
+
+// claude_path is a string (one path, never split) or a list (a program and
+// its leading arguments). An empty list or element is a config error.
+func TestClaudeCommand_YAML(t *testing.T) {
+	cases := []struct {
+		name, doc string
+		want      ClaudeCommand
+		err       string
+	}{
+		{"string", "claude_path: /usr/local/bin/claude\n", ClaudeCommand{"/usr/local/bin/claude"}, ""},
+		{"string with spaces is one path", "claude_path: /Applications/My Tools/claude --beta\n", ClaudeCommand{"/Applications/My Tools/claude --beta"}, ""},
+		{"empty string is unset", "claude_path: \"\"\n", nil, ""},
+		{"null is unset", "claude_path:\n", nil, ""},
+		{"list", "claude_path: [my-launcher, work-profile]\n", ClaudeCommand{"my-launcher", "work-profile"}, ""},
+		{"one-element list", "claude_path: [claude]\n", ClaudeCommand{"claude"}, ""},
+		{"empty list", "claude_path: []\n", nil, "claude_path is an empty list; give the program first, then its arguments, e.g. [my-launcher, work-profile]"},
+		{"empty element", "claude_path: [my-launcher, \"\"]\n", nil, "claude_path[1] is empty"},
+		{"blank program", "claude_path: [\" \", work-profile]\n", nil, "claude_path[0] is empty"},
+		{"mapping", "claude_path:\n  program: my-launcher\n", nil, "line 2: claude_path must be a path or a list of a program and its arguments"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var cfg ReviewConfig
+			err := yaml.Unmarshal([]byte(c.doc), &cfg)
+			if c.err != "" {
+				if err == nil || err.Error() != c.err {
+					t.Fatalf("err = %v, want %q", err, c.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.ClaudePath, c.want) || (c.want == nil) != (cfg.ClaudePath == nil) {
+				t.Errorf("claude_path = %#v, want %#v", cfg.ClaudePath, c.want)
+			}
+		})
+	}
+}
+
+// The error a user sees for an empty list, from the config file.
+func TestLoadConfig_ClaudePathEmptyList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(path, []byte("provider: claude\nreview_model: sonnet\ntriage_model: haiku\nclaude_path: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadConfig(path, false)
+	want := "parsing config file: claude_path is an empty list; give the program first, then its arguments, e.g. [my-launcher, work-profile]"
+	if err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
+// The full command line: the program, claude_path's leading arguments, then
+// exactly what the string form passes, for every role.
+func TestClaudePath_Argv(t *testing.T) {
+	env := []string{"PATH=/usr/bin", "HOME=/home/u", "CLAUDE_CODE_OAUTH_TOKEN=tok"}
+	build := func(command ClaudeCommand) (none, review, fix *claudeCLIProvider) {
+		none = newClaudeCLIProvider(&ModelConfig{Provider: "claude", Model: "sonnet", ClaudePath: command}, env).(*claudeCLIProvider)
+		review = newClaudeCLIProvider(&ModelConfig{Provider: "claude", Model: "sonnet", ClaudePath: command}, env).(*claudeCLIProvider)
+		review.enableReviewTools("Read,Grep,Glob", "/repo/root")
+		fix = newClaudeCLIProvider(&ModelConfig{Provider: "claude", Model: "opus", Effort: "high", ClaudePath: command}, env).(*claudeCLIProvider)
+		fix.enableFixTools("/repo/root")
+		return none, review, fix
+	}
+	full := func(p *claudeCLIProvider) []string {
+		return append([]string{p.binaryPath}, p.argv(RunOpts{MaxBudgetUSD: 2})...)
+	}
+	for _, c := range []struct {
+		name    string
+		command ClaudeCommand
+		prefix  []string
+	}{
+		{"unset", nil, []string{"claude"}},
+		{"string", ClaudeCommand{"/opt/claude/bin/claude"}, []string{"/opt/claude/bin/claude"}},
+		{"list", ClaudeCommand{"my-launcher", "work-profile"}, []string{"my-launcher", "work-profile"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			none, review, fix := build(c.command)
+			for role, pair := range map[string]struct {
+				p    *claudeCLIProvider
+				want []string
+			}{
+				"triage or no tools": {none, wantArgvNoTools},
+				"review tools":       {review, wantArgvReview},
+				"fix":                {fix, wantArgvFix},
+			} {
+				if got, want := full(pair.p), slices.Concat(c.prefix, pair.want); !slices.Equal(got, want) {
+					t.Errorf("%s argv:\ngot  %#v\nwant %#v", role, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Only the program is made absolute when tools move the CLI to the repo
+// root; the leading arguments are passed as written.
+func TestClaudePath_RelativeProgramOnly(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newClaudeCLIProvider(&ModelConfig{Provider: "claude", ClaudePath: ClaudeCommand{"./bin/my-launcher", "./profile"}}, nil).(*claudeCLIProvider)
+	p.enableReviewTools("Read,Grep,Glob", "/repo/root")
+	if want := filepath.Join(cwd, "bin", "my-launcher"); p.binaryPath != want {
+		t.Errorf("program = %q, want %q", p.binaryPath, want)
+	}
+	if !slices.Equal(p.leadArgs, []string{"./profile"}) {
+		t.Errorf("leading arguments = %q", p.leadArgs)
+	}
+}
+
+// A review from a config with claude_path as a list runs the program with
+// its leading arguments first, for the review and the triage calls alike.
+func TestRun_ClaudePathList(t *testing.T) {
+	bin, calls := execClaude(t)
+	r := newGateRepo(t, "provider: claude\nreview_model: sonnet\ntriage_model: haiku\nclaude_path: ["+strconv.Quote(bin)+", work-profile]\n")
+	r.plantBug()
+	if run := r.review(nil); run.err != nil || len(run.result.Findings) != 1 {
+		t.Fatalf("round 1: err %v, findings %+v\n%s", run.err, run.result.Findings, run.stderr)
+	}
+	r.write("app.go", "package app\n\nfunc Add(a, b int) int { return b + a }\n")
+	if run := r.review(nil); run.err != nil {
+		t.Fatalf("round 2: %v\n%s", run.err, run.stderr)
+	}
+	got := readCalls(t, calls)
+	models := map[string]bool{}
+	for _, c := range got {
+		models[argValue(c.args, "--model")] = true
+		if len(c.args) < 2 || c.args[0] != "work-profile" || c.args[1] != "--print" {
+			t.Errorf("argv = %q, want work-profile then --print", c.args)
+		}
+	}
+	if !models["sonnet"] || !models["haiku"] {
+		t.Errorf("calls ran models %v, want the review and triage models", models)
+	}
+}
+
+// The fix job runs a list-form claude_path the same way.
+func TestRunFix_ClaudePathList(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	dir, bin := fixRepo(t, `printf '%s\n' "$@" > `+strconv.Quote(argsFile), fixAnswer)
+	head := runGit(t, dir, "rev-parse", "HEAD")
+	cfg := filepath.Join(t.TempDir(), "config.yml")
+	if err := os.WriteFile(cfg, []byte("version: 1\nprovider: claude\nreview_model: sonnet\ntriage_model: haiku\nclaude_path: ["+strconv.Quote(bin)+", work-profile]\nfix:\n  enabled: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunFix(FixOptions{ConfigPath: cfg, ReviewedSHA: head, Platform: newFakeFixPlatform(head)}); err != nil {
+		t.Fatalf("RunFix: %v", err)
+	}
+	data, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(args) < 2 || args[0] != "work-profile" || args[1] != "--print" || argValue(args, "--tools") != claudeFixTools {
+		t.Errorf("fix argv = %q", args)
 	}
 }

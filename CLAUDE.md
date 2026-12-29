@@ -2,7 +2,7 @@
 
 AI-powered code review for GitHub pull requests.
 
-The project structure map is in `.claude/rules/project-structure.md`, which is always loaded. Test guidance is in `.claude/rules/go-tests.md`, which loads only when `**/*.go` changes. **Keep this file under 16 KB.** CodeCanary truncates each CLAUDE.md at `maxDocBytes` (16384, `internal/review/docs.go`), so anything past that point never reaches the reviewer. Path-scoped guidance belongs in `.claude/rules/*.md`, which has its own budget (8 KB per file).
+The project structure map is in `.claude/rules/project-structure.md`, with `internal/review/` mapped in `.claude/rules/review-package.md`; both are always loaded. Test guidance is in `.claude/rules/go-tests.md`, which loads only when `**/*.go` changes. **Keep this file under 16 KB.** CodeCanary truncates each CLAUDE.md at `maxDocBytes` (16384, `internal/review/docs.go`), so anything past that point never reaches the reviewer. Path-scoped guidance belongs in `.claude/rules/*.md`, which has its own budget (8 KB per file).
 
 ## Binary
 
@@ -65,9 +65,9 @@ Adding a new LLM provider means: create `provider_<name>.go` and register a `Pro
 
 Abstracts environment-specific operations: loading previous findings, publishing results, saving state, resolving threads, reporting usage.
 
-**Implementations**: `GithubPlatform` (posts to PRs, reads threads via API), `LocalPlatform` (prints to terminal, persists state to `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json` — per-repo scoping keeps branch names like `main` from colliding across repos; falls back to `~/.codecanary/state/<branch>.json` when no git remote is resolvable).
+**Implementations**: `GithubPlatform` (posts to PRs, reads threads via API), `LocalPlatform` (prints to terminal, persists state to `~/.codecanary/repos/<owner>/<repo>/state/<branch>.json` — per-repo scoping keeps branch names like `main` from colliding across repos; falls back to `~/.codecanary/state/<branch>.json` when no git remote is resolvable; `--state-dir <dir>` / `CODECANARY_STATE_DIR` replace that layout with `<dir>/<branch>.json`, resolved once into a `StateStore` in `state.go` — the only place that knows where state lives).
 
-Routing is strict: `codecanary review --post` → `GithubPlatform`; `codecanary review` (no `--post`) → `LocalPlatform`, even when the branch has an open PR. Local is local — the branch diff (with uncommitted changes) is reviewed against the default base, previous findings come from local state, nothing is fetched from or posted to GitHub. The old `GithubPlatform`-with-`Post=false` hybrid is gone; it was the source of the "state written locally, read from GitHub" asymmetry that kept breaking incremental local reviews.
+Routing is strict: `codecanary review --post` → `GithubPlatform`; `codecanary review` (no `--post`) → `LocalPlatform`, even when the branch has an open PR. Local is local — the branch diff (with uncommitted and untracked changes, via a working-tree snapshot tree) is reviewed against the default base, previous findings come from local state, nothing is fetched from or posted to GitHub. The old `GithubPlatform`-with-`Post=false` hybrid is gone; it was the source of the "state written locally, read from GitHub" asymmetry that kept breaking incremental local reviews.
 
 Adding a new platform (e.g., GitLab) means: implement `ReviewPlatform`, wire it in the CLI.
 
@@ -80,7 +80,7 @@ There is a **single `Run()` function** — not separate paths for GitHub vs. loc
 3. Create providers via `NewProviderForRole()` (factory, provider-agnostic)
 4. Load previous findings via `platform.LoadPreviousFindings()`
 5. If incremental: triage threads, evaluate via provider, handle resolutions
-6. Build and execute main review prompt
+6. Build and execute main review prompt (a local review splits a change too large for one prompt into passes and merges their findings — `passes.go`, `RunOptions.MultiPass`)
 7. Parse findings, filter non-actionable
 8. `platform.Publish()` → `platform.SaveState()` → `platform.ReportUsage()`
 

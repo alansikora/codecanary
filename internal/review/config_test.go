@@ -273,7 +273,7 @@ func TestValidate_ClaudeReviewToolsNonClaudeProvider(t *testing.T) {
 func TestValidate_ClaudePathNonClaudeProvider(t *testing.T) {
 	cfg := &ReviewConfig{
 		Provider: "anthropic", ReviewModel: "claude-sonnet-4-6", TriageModel: "claude-haiku-4-5-20251001",
-		ClaudePath: "/usr/local/bin/claude-beta",
+		ClaudePath: ClaudeCommand{"/usr/local/bin/claude-beta"},
 	}
 	// Should not error — only warns to stderr.
 	if err := cfg.Validate(); err != nil {
@@ -284,7 +284,7 @@ func TestValidate_ClaudePathNonClaudeProvider(t *testing.T) {
 func TestValidate_ClaudePathCustom(t *testing.T) {
 	cfg := &ReviewConfig{
 		Provider: "claude", ReviewModel: "sonnet", TriageModel: "haiku",
-		ClaudePath: "/usr/local/bin/claude-beta",
+		ClaudePath: ClaudeCommand{"/usr/local/bin/claude-beta"},
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("unexpected error: %v", err)

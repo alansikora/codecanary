@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,19 +16,55 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
 	repo             = "alansikora/codecanary"
-	apiBase          = "https://api.github.com"
 	cacheTTL         = 24 * time.Hour
+	retryAfter       = time.Hour // between background refreshes that did not land
 	checkTimeout     = 3 * time.Second
 	upgradeTimeout   = 5 * time.Minute
 	maxDownloadBytes = 256 << 20 // 256 MB
 	cacheFile        = "version-check.json"
 )
+
+// apiBase is the GitHub API, the only host a GitHub token is sent to. A
+// variable so tests can point it at a local server.
+var apiBase = "https://api.github.com"
+
+// githubTokenEnvVars are read in install.sh's order; the first one set is
+// sent to the API, which raises the rate limit from 60 requests an hour per
+// IP to the token's own.
+var githubTokenEnvVars = []string{"CODECANARY_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"}
+
+// githubToken returns the first of githubTokenEnvVars that is set, and its
+// name; both are empty when none is.
+func githubToken() (name, token string) {
+	for _, name := range githubTokenEnvVars {
+		if token := os.Getenv(name); token != "" {
+			return name, token
+		}
+	}
+	return "", ""
+}
+
+// apiClient sends the API requests. A redirect to another host (port
+// included) loses the Authorization header, so the token never leaves
+// apiBase's host whatever the API answers.
+var apiClient = &http.Client{
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL.Host != via[0].URL.Host {
+			req.Header.Del("Authorization")
+		}
+		return nil
+	},
+}
 
 // Release represents a GitHub release.
 type Release struct {
@@ -45,6 +82,8 @@ type Asset struct {
 type versionCache struct {
 	LatestVersion string    `json:"latest_version"`
 	CheckedAt     time.Time `json:"checked_at"`
+	// AttemptedAt is when a background refresh last started, landed or not.
+	AttemptedAt time.Time `json:"attempted_at,omitzero"`
 }
 
 // fetchRelease fetches a release from GitHub by tag ("latest" or a specific tag).
@@ -61,15 +100,19 @@ func fetchRelease(ctx context.Context, tag string) (*Release, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
+	tokenVar, token := githubToken()
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
+		return nil, apiError(resp, tokenVar)
 	}
 
 	var rel Release
@@ -77,6 +120,24 @@ func fetchRelease(ctx context.Context, tag string) (*Release, error) {
 		return nil, err
 	}
 	return &rel, nil
+}
+
+// apiError explains a failed API response. An exhausted rate limit says
+// when it resets and, for an anonymous request, how to send a token.
+// tokenVar names the variable the token came from, "" when none was sent.
+func apiError(resp *http.Response, tokenVar string) error {
+	limited := resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests
+	if !limited || resp.Header.Get("X-RateLimit-Remaining") != "0" {
+		return fmt.Errorf("GitHub API returned %d", resp.StatusCode)
+	}
+	resets := ""
+	if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+		resets = fmt.Sprintf("; it resets at %s", time.Unix(reset, 0).Local().Format("15:04"))
+	}
+	if tokenVar != "" {
+		return fmt.Errorf("GitHub API rate limit exhausted for the token in %s%s", tokenVar, resets)
+	}
+	return fmt.Errorf("GitHub API rate limit exhausted for anonymous requests from this IP (60 an hour)%s. Setting GH_TOKEN avoids it, for example: GH_TOKEN=$(gh auth token) codecanary upgrade", resets)
 }
 
 // IsNewer returns true if latest is a newer semver than current.
@@ -163,7 +224,7 @@ func readCache() (*versionCache, error) {
 	return &cache, nil
 }
 
-func writeCache(latest string) error {
+func writeCache(cache versionCache) error {
 	dir, err := cacheDir()
 	if err != nil {
 		return err
@@ -171,10 +232,7 @@ func writeCache(latest string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(versionCache{
-		LatestVersion: latest,
-		CheckedAt:     time.Now(),
-	})
+	data, err := json.Marshal(cache)
 	if err != nil {
 		return err
 	}
@@ -186,6 +244,11 @@ func writeCache(latest string) error {
 // background refresh (result available next run) and returns the stale
 // value if any. The goroutine is fire-and-forget — it self-terminates
 // via checkTimeout and the cache write is best-effort.
+//
+// The attempt is recorded before the refresh starts, and another starts
+// only retryAfter later: the command often exits before the refresh lands,
+// and a refused one (an exhausted rate limit) writes nothing, so without
+// the record every command would send another request.
 func CheckCached(currentVersion string) (latest string, hasUpdate bool) {
 	if currentVersion == "dev" || currentVersion == "" {
 		return "", false
@@ -197,13 +260,20 @@ func CheckCached(currentVersion string) (latest string, hasUpdate bool) {
 	}
 
 	// Cache stale or missing — best-effort background refresh.
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
-		defer cancel()
-		if rel, err := fetchRelease(ctx, "latest"); err == nil {
-			_ = writeCache(rel.TagName)
+	if cache == nil || time.Since(cache.AttemptedAt) >= retryAfter {
+		attempt := versionCache{AttemptedAt: time.Now()}
+		if cache != nil {
+			attempt.LatestVersion, attempt.CheckedAt = cache.LatestVersion, cache.CheckedAt
 		}
-	}()
+		_ = writeCache(attempt)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+			defer cancel()
+			if rel, err := fetchRelease(ctx, "latest"); err == nil {
+				_ = writeCache(versionCache{LatestVersion: rel.TagName, CheckedAt: time.Now()})
+			}
+		}()
+	}
 
 	// Return stale cache value if available.
 	if cache != nil {
@@ -311,13 +381,15 @@ func Upgrade(ctx context.Context, currentVersion, tag string, w io.Writer) error
 
 	// Update cache.
 	if tag == "latest" {
-		_ = writeCache(rel.TagName)
+		_ = writeCache(versionCache{LatestVersion: rel.TagName, CheckedAt: time.Now()})
 	}
 
 	_, _ = fmt.Fprintf(w, "Upgraded to codecanary %s.\n", rel.TagName)
 	return nil
 }
 
+// downloadAsset fetches a release asset. It never sends a token: asset URLs
+// point at github.com, which redirects to a storage host.
 func downloadAsset(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {

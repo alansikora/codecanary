@@ -38,6 +38,8 @@ To self-update later:
 codecanary upgrade
 ```
 
+`upgrade` asks the GitHub API for the release. Anonymous requests are limited to 60 an hour per IP; when `CODECANARY_GITHUB_TOKEN`, `GITHUB_TOKEN` or `GH_TOKEN` is set (in that order, as the installer reads them), it is sent to `api.github.com`, and only there, to use the token's limit instead. If the anonymous limit is spent, run `GH_TOKEN=$(gh auth token) codecanary upgrade`.
+
 ### Canary builds
 
 ```sh
@@ -63,7 +65,7 @@ codecanary review --post         # same, but also post findings to the PR on Git
 codecanary review --output json  # machine-readable output
 ```
 
-Without `--post`, `codecanary review` is always local: it diffs your branch (with uncommitted changes) against the default branch and keeps state in `~/.codecanary/state/<branch>.json` for incremental re-runs. With `--post`, it fetches the PR from GitHub — pass a number or let it auto-detect from the current branch — and posts findings as review comments.
+Without `--post`, `codecanary review` is always local: it diffs your branch against the default branch, including uncommitted and untracked (non-ignored) changes (`--require-clean` refuses them instead) and keeps state in `~/.codecanary/state/<branch>.json` for incremental re-runs. With `--post`, it fetches the PR from GitHub — pass a number or let it auto-detect from the current branch — and posts findings as review comments.
 
 ### GitHub Actions
 
@@ -78,6 +80,8 @@ This runs the same provider and key selection, then:
 4. Opens a PR with everything ready to merge
 
 Once merged, CodeCanary reviews every PR on open and push. Draft PRs are skipped by default.
+
+**Public repositories need one more step.** GitHub restricts `pull_request_target` on public repositories by default, and the workflow runs on that event. In the repository's **Settings → Actions → Policies**, add an active policy for `.github/workflows/codecanary.yml` that allows the `pull_request_target` and `pull_request_review_comment` events. Without it every run ends in a startup failure, no review is posted, and a required `CodeCanary / review` status never arrives. A failed start cannot be re-run: reopen the pull request or push to it once the policy is in place.
 
 The app holds `contents: write` so the optional fix job can push, but a review never gets that: it runs with an app token limited to `contents: read`, pull requests and commit statuses, so nothing in a PR can make the review push code. Two other tokens can write contents, and neither is ever held by the reviewing model: the fix job's, and the one a later step uses to resolve the threads the review settled (GitHub requires `contents: write` for that). See [what the app token can do](docs/configuration.md#what-the-app-token-can-do).
 
@@ -121,6 +125,8 @@ Same required-check config works for both paths: the bot satisfies the check on 
 | `codecanary checks [pr-number]` | Report a PR's required checks other than CodeCanary's own; `--watch` waits until they pass or one fails |
 | `codecanary fix <pr-number>` | Apply or refute a PR's open findings and push the fix — run by the workflow's `fix` job when `fix.enabled` is set (see [fixing findings in CI](#fixing-findings-in-ci)) |
 | `codecanary signoff` | Post a `CodeCanary / review` commit status from the last local review (see [gating merges](#gating-merges-on-clean-reviews)) |
+| `codecanary refuse <finding> --reason <text>` | Refuse a finding of the last local review; the next review judges the reason (see [refusing a finding locally](docs/configuration.md#refusing-a-finding-locally)) |
+| `codecanary approved [tree-ish]` | Exit 0 when a local review kept on this machine approved the tree (offline; see [approving a tree](docs/configuration.md#approving-a-tree-for-a-pre-push-gate)) |
 | `codecanary install-skill` | Install the `codecanary-fix` Claude Code skill |
 | `codecanary setup [local\|github]` | Interactive setup wizard |
 | `codecanary auth status` | Show stored credential info |
@@ -241,6 +247,8 @@ triage_model: haiku
 
 With the Claude CLI provider you can opt the reviewer into read-only `Read,Grep,Glob` tool use (`claude_review_tools`) so it can check code outside the diff before flagging it; file access is confined to the repository. See [Reviewer tool use](docs/configuration.md#reviewer-tool-use) for the security model before enabling it on repos that take fork PRs.
 
+For a local review of a repository whose authors you trust, `claude_review_exec` goes further: the reviewer can run commands to prove a finding by running the code, inside Claude Code's sandbox, in a throwaway clone of the change. It is off by default, honoured only from a config you pass with `-c` or your personal config, never under `--post`, in the GitHub Action or in the fix job, and the review fails where the sandbox can't be had; a review with it on says so in a one-line notice on stderr. Read [Running commands in a local review](docs/configuration.md#running-commands-in-a-local-review), including what stays open, before turning it on.
+
 You can also create a `.codecanary/review.local.yml` for personal overrides (gitignored) — its rules, context, and ignore patterns are appended to the shared `review.yml`.
 
 For the full config reference including budget controls, size limits, timeouts, evaluation context, and the `review.yml` override file, see [docs/configuration.md](docs/configuration.md).
@@ -306,7 +314,7 @@ Install the skill once:
 codecanary install-skill
 ```
 
-This writes the embedded skill to `~/.claude/skills/codecanary-fix/SKILL.md`, where Claude Code discovers it in every session. `codecanary upgrade` offers to refresh it when the embedded copy changes; otherwise run `codecanary install-skill --force`. The skill also tells you at startup when a newer codecanary release is out or the installed skill is stale (via the `version`, `update_available`, and `skill.stale` fields of `codecanary mode --output json`).
+This writes the embedded skill to `~/.claude/skills/codecanary-fix/SKILL.md` (or `$CLAUDE_CONFIG_DIR/skills/codecanary-fix/SKILL.md` when `CLAUDE_CONFIG_DIR` is set, since Claude Code then reads user skills from there), where Claude Code discovers it in every session. `codecanary upgrade` offers to refresh it when the embedded copy changes; otherwise run `codecanary install-skill --force`. The skill also tells you at startup when a newer codecanary release is out or the installed skill is stale (via the `version`, `update_available`, and `skill.stale` fields of `codecanary mode --output json`).
 
 Then in Claude Code, ask it to `handle codecanary` on your PR (or invoke `/codecanary-fix` directly) — the skill is auto-discovered and matched to your request via its frontmatter description. Two modes:
 

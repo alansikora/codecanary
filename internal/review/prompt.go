@@ -385,11 +385,8 @@ func writeOutputFormat(b *strings.Builder, prNumber, startIndex int, incremental
 	b.WriteString("- `description` (string): A concise explanation of the issue — 2-3 sentences max. State what is wrong and why it matters. Do not repeat the code or walk through the logic step by step.\n")
 	b.WriteString("- `suggestion` (string, optional): A concise suggested fix — 1-2 sentences of prose, then a code block if helpful. Do not explain what the code block does. For suggestions about broader patterns or improvements beyond the current PR scope, recommend opening a separate PR — do not imply they should fix it here.\n")
 	first := startIndex + 1
-	fixRefPrefix := fmt.Sprintf("%d", prNumber)
-	if prNumber == 0 {
-		fixRefPrefix = "local"
-	}
-	fmt.Fprintf(b, "- `fix_ref` (string): A reference ID in the format `%s-<index>` where index starts at %d (e.g. `%s-%d`, `%s-%d`).\n", fixRefPrefix, first, fixRefPrefix, first, fixRefPrefix, first+1)
+	prefix := fixRefPrefix(prNumber)
+	fmt.Fprintf(b, "- `fix_ref` (string): A reference ID in the format `%s-<index>` where index starts at %d (e.g. `%s-%d`, `%s-%d`).\n", prefix, first, prefix, first, prefix, first+1)
 	b.WriteString("- `actionable` (boolean): Set to `false` if your analysis concludes the code is correct and no change is needed. Set to `true` if the finding requires the author to act. **Prefer returning an empty array over emitting findings with `actionable: false`.**\n")
 	b.WriteString("- `needs_verification` (boolean, optional): Set to `true` when the finding is an open question you could not settle — its validity depends on code, callers, configuration, or behavior that is not in the diff, file contents, or project docs above (e.g. \"is anything else still calling the removed helper?\", \"does the dispatcher pass this argument through?\"). These are not posted as review threads and do not block the PR; they are listed as open questions in the review summary. Omit the field when the diff and files above are enough to confirm the issue. Never title a finding \"Verify …\" without setting this flag.\n")
 	b.WriteString("- `target` (string, optional): Set to `\"body\"` when the problem is in the pull request description itself and editing the description is the fix — a placeholder left in, a claim about testing or results that nothing backs, a section that misstates what the PR does. Still set `file` to a file in the diff (the one the description's claim is about, or any) and omit `line`: the finding is posted on that file but judged against the description. Omit `target` when the code is what needs to change.\n")
@@ -404,7 +401,45 @@ func writeOutputFormat(b *strings.Builder, prNumber, startIndex int, incremental
 		b.WriteString("\nIf there are no findings, return an empty array: `[]`.\n")
 	}
 	b.WriteString("\nExample:\n```json\n[\n  {\n    \"id\": \"rule-id\",\n    \"file\": \"src/main.go\",\n    \"line\": 42,\n    \"severity\": \"warning\",\n    \"title\": \"Short title\",\n    \"description\": \"The value is used after the error check, so a non-nil error silently proceeds with stale data.\",\n    \"suggestion\": \"Return early on error.\\n\\n```go\\nif err != nil {\\n    return err\\n}\\n```\",\n")
-	fmt.Fprintf(b, "    \"fix_ref\": \"%s-%d\",\n    \"actionable\": true\n  }\n]\n```\n", fixRefPrefix, first)
+	fmt.Fprintf(b, "    \"fix_ref\": \"%s-%d\",\n    \"actionable\": true\n  }\n]\n```\n", prefix, first)
+}
+
+// fixRefPrefix is the prefix of a finding's fix_ref: the PR number, or
+// "local" for a review without a PR.
+func fixRefPrefix(prNumber int) string {
+	if prNumber == 0 {
+		return "local"
+	}
+	return fmt.Sprintf("%d", prNumber)
+}
+
+// withPassNote adds to a review prompt the section that tells the model it
+// sees pass n of total of a change too large for one prompt, and names the
+// change's other files (up to maxPassNoteFiles) so it can still reason about
+// cross-file effects. The section goes before "## Output Format". Only a
+// plan of two or more passes adds it (planPasses).
+func withPassNote(prompt string, n, total int, others []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Review Pass %d of %d\n", n, total)
+	fmt.Fprintf(&b, "This change is too large for one review, so it is reviewed in %d passes. This pass shows only the files listed in \"Files in This Diff\"; the other passes review the rest. Report findings only on the files of this pass. ", total)
+	b.WriteString("If a change here affects one of the change's other files, anchor the finding on the line here and name the other file in the description.\n\n")
+	if len(others) > 0 {
+		b.WriteString("Other files in this change (reviewed in other passes):\n")
+		for i, f := range others {
+			if i == maxPassNoteFiles {
+				fmt.Fprintf(&b, "- … and %d more\n", len(others)-maxPassNoteFiles)
+				break
+			}
+			fmt.Fprintf(&b, "- `%s`\n", strings.ReplaceAll(f, "`", "'"))
+		}
+		b.WriteString("\n")
+	}
+	const marker = "## Output Format\n"
+	i := strings.LastIndex(prompt, marker)
+	if i < 0 {
+		return prompt + "\n" + b.String()
+	}
+	return prompt[:i] + b.String() + prompt[i:]
 }
 
 // fenceRetryInstruction is appended to the review prompt when the model's

@@ -67,6 +67,9 @@ func (g *GithubPlatform) loadBaseRules(pr *PRData, configPath, root string) (*Ru
 		return nil, fmt.Errorf("config error: %w", err)
 	}
 
+	// A review on GitHub (--post, the Action) never runs commands, whatever
+	// the config says: the code under review is the PR's, untrusted.
+	cfg.dropExec("a review posted to GitHub (--post or the GitHub Action)")
 	g.StatusContext = cfg.EffectiveStatusContext()
 	g.FixOnCI = cfg.FixEnabled()
 	g.ResolveAcceptedReplies = cfg.ResolveAcceptedReplies

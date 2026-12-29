@@ -17,6 +17,7 @@ func stubModeEnv(t *testing.T, version, latest string, hasUpdate bool) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("CI", "")
 
 	origVersion, origCheck := Version, checkLatestVersion
